@@ -14,6 +14,31 @@ const EXCLUDED_MESSAGE_TYPES = [
   'message',
 ];
 
+interface NotificationData {
+  liker_id?: string;
+  follower_id?: string;
+  user_id?: string;
+  actor_id?: string;
+  sender_id?: string;
+  profile_user_id?: string;
+  post_id?: string;
+  message_id?: string;
+  image_url?: string;
+  [key: string]: unknown;
+}
+
+interface RawNotification {
+  id: string;
+  user_id: string;
+  type: string;
+  title: string;
+  message: string;
+  data: NotificationData | string | null;
+  is_read: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 /**
  * GET /api/notifications
  * Securely fetches user notifications excluding message/chat notifications.
@@ -45,15 +70,17 @@ export async function GET(req: NextRequest) {
       query = query.lt('created_at', before);
     }
 
-    const { data: rawNotifications, error: notifError } = await query;
+    const { data: rawRows, error: notifError } = await query;
 
     if (notifError) {
       console.error('[Notifications API Error]:', notifError);
       return jsonError('Failed to fetch notifications.', 500, notifError.message);
     }
 
+    const rawNotifications = (rawRows || []) as unknown as RawNotification[];
+
     // Secondary filter to ensure no message notifications are ever returned
-    const notifications = (rawNotifications || []).filter((n) => {
+    const notifications = rawNotifications.filter((n) => {
       const type = (n.type || '').toLowerCase();
       if (EXCLUDED_MESSAGE_TYPES.includes(type)) return false;
       if (type.startsWith('message') || type.startsWith('chat')) return false;
@@ -65,15 +92,16 @@ export async function GET(req: NextRequest) {
     const postIds = new Set<string>();
 
     for (const notif of notifications) {
-      let data: any = notif.data;
-      if (typeof data === 'string') {
+      let data: NotificationData = {};
+      if (typeof notif.data === 'string') {
         try {
-          data = JSON.parse(data);
+          data = JSON.parse(notif.data);
         } catch {
           data = {};
         }
+      } else if (notif.data && typeof notif.data === 'object') {
+        data = notif.data;
       }
-      if (!data || typeof data !== 'object') data = {};
       notif.data = data;
 
       const actorId =
@@ -95,7 +123,7 @@ export async function GET(req: NextRequest) {
     }
 
     // 3. Batch fetch sensitive_userdata for actors
-    const usersMap: Record<string, any> = {};
+    const usersMap: Record<string, Record<string, unknown>> = {};
     if (actorIds.size > 0) {
       const { data: userData } = await supabaseAdmin
         .from('sensitive_userdata')
@@ -104,7 +132,7 @@ export async function GET(req: NextRequest) {
 
       if (userData) {
         for (const user of userData) {
-          usersMap[user.id] = user;
+          usersMap[user.id] = user as Record<string, unknown>;
         }
       }
     }
@@ -132,8 +160,11 @@ export async function GET(req: NextRequest) {
     const followingIds = new Set<string>();
     const followerIds = notifications
       .filter((n) => n.type === 'new_follower')
-      .map((n) => n.data?.follower_id || n.data?.user_id)
-      .filter(Boolean);
+      .map((n) => {
+        const data = n.data as NotificationData;
+        return data?.follower_id || data?.user_id;
+      })
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
 
     if (followerIds.length > 0) {
       const { data: followRows } = await supabaseAdmin
@@ -151,7 +182,7 @@ export async function GET(req: NextRequest) {
 
     // 6. Enrich notifications with hydrated objects
     const enrichedNotifications = notifications.map((notif) => {
-      const data = notif.data || {};
+      const data = (notif.data || {}) as NotificationData;
       const actorId =
         data.liker_id ||
         data.follower_id ||
@@ -170,8 +201,14 @@ export async function GET(req: NextRequest) {
           postImage = post.image_urls[0];
         }
       }
-      if (!postImage && data.image_url) {
-        postImage = data.image_url;
+      if (!postImage && typeof data.large_icon === 'string' && data.large_icon.trim().length > 0) {
+        postImage = data.large_icon.trim();
+      }
+      if (!postImage && typeof data.post_image === 'string' && data.post_image.trim().length > 0) {
+        postImage = data.post_image.trim();
+      }
+      if (!postImage && typeof data.image_url === 'string' && data.image_url.trim().length > 0) {
+        postImage = data.image_url.trim();
       }
 
       return {
@@ -195,9 +232,10 @@ export async function GET(req: NextRequest) {
       announcements: announcements || [],
       unread_count: enrichedNotifications.filter((n) => !n.is_read).length,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
     console.error('[Notifications GET Error]:', err);
-    return jsonError('Internal server error loading notifications.', 500, err?.message);
+    return jsonError('Internal server error loading notifications.', 500, errorMsg);
   }
 }
 
@@ -214,9 +252,9 @@ export async function PATCH(req: NextRequest) {
     return jsonUnauthorized('Authentication required to update notifications.');
   }
 
-  let body: any = {};
+  let body: { notification_ids?: string[]; mark_all_read?: boolean } = {};
   try {
-    body = await req.json();
+    body = (await req.json()) as { notification_ids?: string[]; mark_all_read?: boolean };
   } catch {
     // Body optional
   }
@@ -239,8 +277,9 @@ export async function PATCH(req: NextRequest) {
     }
 
     return jsonSuccess({ updated: true });
-  } catch (err: any) {
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
     console.error('[Notifications PATCH Error]:', err);
-    return jsonError('Failed to update notifications status.', 500, err?.message);
+    return jsonError('Failed to update notifications status.', 500, errorMsg);
   }
 }
