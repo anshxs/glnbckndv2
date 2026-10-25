@@ -109,6 +109,26 @@ export async function GET(req: NextRequest, context: RouteContext) {
       console.error('[Group Chat Members Error]:', memError);
     }
 
+    // 5. Fetch recent messages
+    const { data: messages, error: msgError } = await supabaseAdmin
+      .from('tournament_group_chat_messages')
+      .select(`
+        id,
+        chat_id,
+        user_id,
+        message,
+        media_url,
+        created_at,
+        profile:sensitive_userdata(name, username, avatarurl)
+      `)
+      .eq('chat_id', chat.id)
+      .order('created_at', { ascending: true })
+      .limit(100);
+
+    if (msgError) {
+      console.error('[Group Chat Messages Error]:', msgError);
+    }
+
     return jsonSuccess({
       chat: {
         id: chat.id,
@@ -127,9 +147,109 @@ export async function GET(req: NextRequest, context: RouteContext) {
         avatar_url: m.profile?.avatarurl || null,
       })),
       total_members: (members || []).length,
+      messages: (messages || []).map((msg: any) => ({
+        id: msg.id,
+        chat_id: msg.chat_id,
+        user_id: msg.user_id,
+        message: msg.message,
+        media_url: msg.media_url,
+        created_at: msg.created_at,
+        name: msg.profile?.name || msg.profile?.username || 'Gamer',
+        username: msg.profile?.username || '',
+        avatar_url: msg.profile?.avatarurl || null,
+        is_mine: msg.user_id === authUser.id,
+      })),
     });
   } catch (err: any) {
     console.error('[Group Chat Exception]:', err);
     return jsonError('Internal server error loading group chat', 500, err?.message);
   }
 }
+
+/**
+ * POST /api/tournaments/[id]/groups/[groupId]/chat
+ * Send a message to group chat.
+ */
+export async function POST(req: NextRequest, context: RouteContext) {
+  let authUser;
+  try {
+    authUser = await requireAuth(req);
+  } catch {
+    return jsonUnauthorized('Authentication required to send chat messages.');
+  }
+
+  try {
+    const { id, groupId } = await context.params;
+
+    if (!id || !groupId) {
+      return jsonError('Tournament ID and Group ID are required', 400);
+    }
+
+    const body = await req.json().catch(() => ({}));
+    const message = (body.message || '').trim();
+    const mediaUrl = body.media_url || null;
+
+    if (!message && !mediaUrl) {
+      return jsonError('Message cannot be empty', 400);
+    }
+
+    // 1. Fetch group chat
+    const { data: chat } = await supabaseAdmin
+      .from('tournament_group_chats')
+      .select('id, status')
+      .eq('group_id', groupId)
+      .maybeSingle();
+
+    if (!chat) {
+      return jsonNotFound('Group chat not found');
+    }
+
+    if (chat.status === 'locked' || chat.status === 'archived') {
+      return jsonError('This chat is currently locked.', 400);
+    }
+
+    // 2. Insert message
+    const { data: newMsg, error: insertError } = await supabaseAdmin
+      .from('tournament_group_chat_messages')
+      .insert({
+        chat_id: chat.id,
+        user_id: authUser.id,
+        message,
+        media_url: mediaUrl,
+      })
+      .select(`
+        id,
+        chat_id,
+        user_id,
+        message,
+        media_url,
+        created_at,
+        profile:sensitive_userdata(name, username, avatarurl)
+      `)
+      .single();
+
+    if (insertError || !newMsg) {
+      console.error('[Insert Group Chat Message Error]:', insertError);
+      return jsonError('Failed to send message', 500, insertError?.message || 'Insert failed');
+    }
+
+    const formatted = {
+      id: newMsg.id,
+      chat_id: newMsg.chat_id,
+      user_id: newMsg.user_id,
+      message: newMsg.message,
+      media_url: newMsg.media_url,
+      created_at: newMsg.created_at,
+      name: (newMsg as any).profile?.name || (newMsg as any).profile?.username || 'Gamer',
+      username: (newMsg as any).profile?.username || '',
+      avatar_url: (newMsg as any).profile?.avatarurl || null,
+      is_mine: true,
+    };
+
+    return jsonSuccess({ message: formatted });
+  } catch (err: any) {
+    console.error('[Send Group Message Exception]:', err);
+    return jsonError('Internal server error sending message', 500, err?.message);
+  }
+}
+
