@@ -1,0 +1,169 @@
+import { NextRequest } from 'next/server';
+import { supabaseAdmin } from '@/lib/supabase';
+import { getAuthenticatedUser } from '@/lib/auth';
+import { jsonSuccess, jsonError } from '@/lib/api-response';
+
+/**
+ * GET /api/tournaments
+ * High-performance tournament feed & listing for Glenn App.
+ *
+ * Query Params:
+ * - filter: 'upcoming' | 'ongoing' | 'completed' | 'all' (default: 'all')
+ * - category: filter by type ('solo' | 'duo' | 'squad') or game category
+ * - game_id: filter by specific game UUID
+ * - is_big: 'true' to get featured big tournaments
+ * - limit: number of records (default: 20, max: 50)
+ * - page: page index (0-indexed)
+ * - search: text search query on tournament name
+ */
+export async function GET(req: NextRequest) {
+  try {
+    const { searchParams } = new URL(req.url);
+    const filter = searchParams.get('filter') || 'all';
+    const category = searchParams.get('category');
+    const gameId = searchParams.get('game_id');
+    const isBig = searchParams.get('is_big');
+    const search = searchParams.get('search');
+    const limit = Math.min(Math.max(parseInt(searchParams.get('limit') || '20', 10), 1), 50);
+    const page = Math.max(parseInt(searchParams.get('page') || '0', 10), 0);
+    const offset = page * limit;
+
+    const now = new Date().toISOString();
+
+    // Optional user authentication to determine registration badges
+    const user = await getAuthenticatedUser(req);
+
+    let query = supabaseAdmin
+      .from('tournaments')
+      .select(
+        `
+        id,
+        tournament_name,
+        description,
+        categories,
+        type,
+        maptype,
+        totalslots,
+        slotsleft,
+        tournament_datetime,
+        entryfee,
+        prizepool,
+        image_url,
+        banner_url,
+        prizedistribution,
+        stream_url,
+        is_big_tournament,
+        results_submitted,
+        payout_status,
+        revive_allowed,
+        per_kill,
+        registration_allowed,
+        tc_color,
+        is_external,
+        external_link,
+        game_id,
+        status,
+        tournament_format,
+        current_stage_id,
+        created_at,
+        game:games(id, name, icon_url, slug)
+      `,
+        { count: 'exact' }
+      );
+
+    // Apply Filters
+    if (filter === 'upcoming') {
+      query = query
+        .eq('results_submitted', false)
+        .gte('tournament_datetime', now)
+        .order('tournament_datetime', { ascending: true });
+    } else if (filter === 'ongoing') {
+      query = query
+        .eq('results_submitted', false)
+        .lte('tournament_datetime', now)
+        .order('tournament_datetime', { ascending: false });
+    } else if (filter === 'completed') {
+      query = query
+        .or('results_submitted.eq.true,status.eq.completed')
+        .order('tournament_datetime', { ascending: false });
+    } else {
+      // 'all'
+      query = query.order('tournament_datetime', { ascending: false });
+    }
+
+    if (category) {
+      if (['solo', 'duo', 'squad'].includes(category.toLowerCase())) {
+        query = query.eq('type', category.toLowerCase());
+      } else {
+        query = query.ilike('categories', `%${category}%`);
+      }
+    }
+
+    if (gameId) {
+      query = query.eq('game_id', gameId);
+    }
+
+    if (isBig === 'true') {
+      query = query.eq('is_big_tournament', true);
+    }
+
+    if (search && search.trim().length > 0) {
+      query = query.ilike('tournament_name', `%${search.trim()}%`);
+    }
+
+    query = query.range(offset, offset + limit - 1);
+
+    const { data: tournaments, count, error } = await query;
+
+    if (error) {
+      console.error('[Tournaments List Error]:', error);
+      return jsonError('Failed to load tournaments', 500, error.message);
+    }
+
+    const items = tournaments || [];
+
+    // If authenticated, batch fetch participant records for these tournaments
+    let registeredMap: Record<string, { participant_id: string; check_in_status: string; slot_number: number | null }> = {};
+    if (user && items.length > 0) {
+      const tournamentIds = items.map((t) => t.id);
+      const { data: participants } = await supabaseAdmin
+        .from('tournament_participants')
+        .select('tournament_id, id, check_in_status, slot_number')
+        .eq('participant_id', user.id)
+        .in('tournament_id', tournamentIds);
+
+      if (participants) {
+        registeredMap = participants.reduce((acc, p) => {
+          acc[p.tournament_id] = {
+            participant_id: p.id,
+            check_in_status: p.check_in_status,
+            slot_number: p.slot_number,
+          };
+          return acc;
+        }, {} as typeof registeredMap);
+      }
+    }
+
+    const enriched = items.map((t) => {
+      const reg = registeredMap[t.id];
+      return {
+        ...t,
+        is_registered: !!reg,
+        my_participant_id: reg?.participant_id ?? null,
+        my_check_in_status: reg?.check_in_status ?? null,
+        my_slot_number: reg?.slot_number ?? null,
+      };
+    });
+
+    return jsonSuccess({
+      tournaments: enriched,
+      total_count: count ?? enriched.length,
+      page,
+      limit,
+      has_more: count ? offset + items.length < count : items.length === limit,
+    });
+  } catch (err: any) {
+    console.error('[Tournaments List Exception]:', err);
+    return jsonError('Internal server error loading tournaments', 500, err?.message);
+  }
+}
