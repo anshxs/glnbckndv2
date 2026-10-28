@@ -94,25 +94,86 @@ export async function GET(req: NextRequest, context: RouteContext) {
     // 3. Fetch team members with profiles
     const { data: rawMembers } = await supabaseAdmin
       .from('tournament_entry_members')
-      .select(`
-        id,
-        user_id,
-        role,
-        profile:sensitive_userdata(id, name, username, avatarurl, ffuid, ffname)
-      `)
+      .select('id, user_id, role')
       .eq('entry_id', entryId);
 
-    const teamMembers = (rawMembers || []).map((m: any) => ({
-      id: m.id,
-      user_id: m.user_id,
-      role: m.role || 'player',
-      is_captain: m.role === 'captain' || m.user_id === authUser.id,
-      name: m.profile?.name || m.profile?.username || 'Player',
-      username: m.profile?.username || '',
-      avatar_url: m.profile?.avatarurl || null,
-      ffuid: m.profile?.ffuid || '',
-      ffname: m.profile?.ffname || '',
-    }));
+    // Also check tournament_participants
+    const { data: participantRecord } = await supabaseAdmin
+      .from('tournament_participants')
+      .select('team_members, participant_id')
+      .eq('tournament_id', id)
+      .eq('participant_id', authUser.id)
+      .maybeSingle();
+
+    const partTeamMembers = Array.isArray(participantRecord?.team_members)
+      ? participantRecord.team_members
+      : [];
+
+    const memberIdSet = new Set<string>();
+    const memberRoleMap = new Map<string, string>();
+    const memberFFMap = new Map<string, { ffuid?: string; ffname?: string }>();
+
+    for (const m of rawMembers || []) {
+      if (m.user_id) {
+        memberIdSet.add(m.user_id);
+        memberRoleMap.set(m.user_id, m.role || 'player');
+      }
+    }
+
+    for (const pm of partTeamMembers) {
+      if (pm && pm.user_id) {
+        memberIdSet.add(pm.user_id);
+        if (!memberRoleMap.has(pm.user_id)) {
+          memberRoleMap.set(pm.user_id, pm.role || 'player');
+        }
+        memberFFMap.set(pm.user_id, { ffuid: pm.ffuid, ffname: pm.ffname });
+      }
+    }
+
+    // Always ensure authUser or captain is included
+    if (memberIdSet.size === 0) {
+      memberIdSet.add(authUser.id);
+      memberRoleMap.set(authUser.id, 'captain');
+    }
+
+    const memberIds = Array.from(memberIdSet);
+    const profilesMap = new Map<string, any>();
+
+    if (memberIds.length > 0) {
+      const { data: profiles, error: profError } = await supabaseAdmin
+        .from('sensitive_userdata')
+        .select('id, name, username, avatarurl, ffuid, ffname')
+        .in('id', memberIds);
+
+      if (profError) {
+        console.error('[My Room Profile Error]:', profError);
+      }
+
+      if (profiles) {
+        for (const p of profiles) {
+          profilesMap.set(p.id, p);
+        }
+      }
+    }
+
+    const teamMembers = memberIds.map((uid) => {
+      const prof = profilesMap.get(uid);
+      const ff = memberFFMap.get(uid);
+      const role = memberRoleMap.get(uid) || 'player';
+      const isCaptain = role === 'captain' || uid === authUser.id;
+
+      return {
+        id: uid,
+        user_id: uid,
+        role: isCaptain ? 'captain' : role,
+        is_captain: isCaptain,
+        name: prof?.name || prof?.username || 'Player',
+        username: prof?.username || '',
+        avatar_url: prof?.avatarurl || null,
+        ffuid: prof?.ffuid || ff?.ffuid || '',
+        ffname: prof?.ffname || ff?.ffname || '',
+      };
+    });
 
     // 4. Find the latest group assignment for this entry
     const { data: groupEntry } = await supabaseAdmin
