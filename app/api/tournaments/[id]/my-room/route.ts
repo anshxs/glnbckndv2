@@ -31,7 +31,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
     // 1. Verify tournament exists
     const { data: tournament, error: tourError } = await supabaseAdmin
       .from('tournaments')
-      .select('id, tournament_name, status, results_submitted, roomid, roompass')
+      .select('id, tournament_name, status, results_submitted')
       .eq('id', id)
       .single();
 
@@ -294,9 +294,9 @@ export async function GET(req: NextRequest, context: RouteContext) {
       .eq('group_id', groupId)
       .maybeSingle();
 
-    // Check if group room or tournament level room credentials exist
-    const effectiveRoomId = (room?.room_id || tournament.roomid || '').trim();
-    const effectiveRoomPass = (room?.room_password || tournament.roompass || '').trim();
+    // Check if group room credentials exist
+    const effectiveRoomId = (room?.room_id || '').trim();
+    const effectiveRoomPass = (room?.room_password || '').trim();
     const hasAnyCredentials = Boolean(effectiveRoomId || effectiveRoomPass);
 
     if (!hasAnyCredentials) {
