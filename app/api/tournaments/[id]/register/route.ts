@@ -294,7 +294,129 @@ export async function POST(req: NextRequest, context: RouteContext) {
       .from('tournament_entry_members')
       .insert(membersToInsert);
 
-    // 9. Decrement slots left
+    // 9. Auto-assign Entry to Stage 1 Group (fill sequentially, admin manages later advancements)
+    let assignedGroup: any = null;
+    let assignedSlot: number | null = null;
+
+    try {
+      // Find Stage 1 for this tournament
+      const { data: stage1 } = await supabaseAdmin
+        .from('tournament_stages')
+        .select('id, stage_number, stage_name, group_size, groups_count')
+        .eq('tournament_id', id)
+        .order('stage_number', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+
+      if (stage1) {
+        // Find all groups in stage 1 ordered by group_number
+        const { data: groups } = await supabaseAdmin
+          .from('tournament_groups')
+          .select('id, group_number, group_name, max_entries, status')
+          .eq('stage_id', stage1.id)
+          .order('group_number', { ascending: true });
+
+        if (groups && groups.length > 0) {
+          // Count current entries for each group
+          const groupIds = groups.map((g) => g.id);
+          const { data: existingGroupEntries } = await supabaseAdmin
+            .from('tournament_group_entries')
+            .select('group_id, slot_number')
+            .in('group_id', groupIds);
+
+          const groupEntryCounts = new Map<string, number>();
+          const groupUsedSlots = new Map<string, Set<number>>();
+
+          for (const ge of existingGroupEntries || []) {
+            groupEntryCounts.set(ge.group_id, (groupEntryCounts.get(ge.group_id) || 0) + 1);
+            if (!groupUsedSlots.has(ge.group_id)) {
+              groupUsedSlots.set(ge.group_id, new Set<number>());
+            }
+            if (ge.slot_number != null) {
+              groupUsedSlots.get(ge.group_id)!.add(ge.slot_number);
+            }
+          }
+
+          // Pick the first group with available capacity (fill up sequentially)
+          let targetGroup = groups.find((g) => {
+            const count = groupEntryCounts.get(g.id) || 0;
+            const max = g.max_entries || stage1.group_size || 12;
+            return count < max;
+          });
+
+          // If all groups are at or above max, fallback to the group with least entries
+          if (!targetGroup) {
+            targetGroup = [...groups].sort((a, b) => {
+              const countA = groupEntryCounts.get(a.id) || 0;
+              const countB = groupEntryCounts.get(b.id) || 0;
+              return countA - countB;
+            })[0];
+          }
+
+          if (targetGroup) {
+            // Determine next available slot number
+            const used = groupUsedSlots.get(targetGroup.id) || new Set<number>();
+            let nextSlot = 1;
+            while (used.has(nextSlot)) {
+              nextSlot++;
+            }
+
+            const { data: createdGroupEntry } = await supabaseAdmin
+              .from('tournament_group_entries')
+              .insert({
+                group_id: targetGroup.id,
+                entry_id: entry.id,
+                slot_number: nextSlot,
+                status: 'assigned',
+                assignment_source: 'random',
+              })
+              .select()
+              .single();
+
+            if (createdGroupEntry) {
+              assignedGroup = targetGroup;
+              assignedSlot = nextSlot;
+
+              // Ensure group chat exists and enroll registering members
+              let { data: chat } = await supabaseAdmin
+                .from('tournament_group_chats')
+                .select('id')
+                .eq('group_id', targetGroup.id)
+                .maybeSingle();
+
+              if (!chat) {
+                const { data: newChat } = await supabaseAdmin
+                  .from('tournament_group_chats')
+                  .insert({
+                    group_id: targetGroup.id,
+                    chat_name: `${targetGroup.group_name} Lobby Chat`,
+                    status: 'active',
+                  })
+                  .select('id')
+                  .maybeSingle();
+                chat = newChat;
+              }
+
+              if (chat) {
+                const chatMembersToInsert = validatedTeamMembers.map((m) => ({
+                  chat_id: chat!.id,
+                  user_id: m.user_id,
+                  role: m.role === 'captain' ? 'host' : 'participant',
+                }));
+
+                await supabaseAdmin
+                  .from('tournament_group_chat_members')
+                  .upsert(chatMembersToInsert, { onConflict: 'chat_id,user_id' });
+              }
+            }
+          }
+        }
+      }
+    } catch (assignErr) {
+      console.error('[Stage 1 Group Auto-Assignment Error]:', assignErr);
+    }
+
+    // 10. Decrement slots left
     await supabaseAdmin
       .from('tournaments')
       .update({ slotsleft: Math.max(0, tournament.slotsleft - 1) })
@@ -305,7 +427,15 @@ export async function POST(req: NextRequest, context: RouteContext) {
         message: 'Successfully registered for tournament!',
         participant,
         entry,
-        slot_number: participant.slot_number,
+        slot_number: assignedSlot ?? participant.slot_number,
+        group: assignedGroup
+          ? {
+              id: assignedGroup.id,
+              group_number: assignedGroup.group_number,
+              group_name: assignedGroup.group_name,
+              slot_number: assignedSlot,
+            }
+          : null,
       },
       201
     );

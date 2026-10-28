@@ -55,8 +55,12 @@ export async function GET(req: NextRequest) {
           prizepool,
           image_url,
           banner_url,
+          tc_color,
           status,
           results_submitted,
+          tournament_format,
+          current_stage_id,
+          per_kill,
           game:games(id, name, icon_url, slug)
         )
       `)
