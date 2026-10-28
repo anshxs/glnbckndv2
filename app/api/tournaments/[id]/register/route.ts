@@ -114,8 +114,96 @@ export async function POST(req: NextRequest, context: RouteContext) {
       transactionId = tx?.id ?? null;
     }
 
-    // 5. Determine Entry Name & Type
-    const isSolo = tournament.type === 'solo';
+    // 5. Determine Entry Name & Type, and Validate Team Roster
+    const normalizedType = (tournament.type || 'solo').toLowerCase();
+    const isSquad = normalizedType.includes('squad') || normalizedType.includes('clash');
+    const isDuo = normalizedType.includes('duo') || normalizedType.includes('2v2');
+    const isSolo = normalizedType.includes('solo') || (!isSquad && !isDuo);
+    const requiredSlots = isSquad ? 4 : isDuo ? 2 : 1;
+
+    let validatedTeamMembers: Array<{ user_id: string; ffuid?: string; ffname?: string; role?: string }> = [];
+
+    if (isSolo) {
+      validatedTeamMembers = [
+        {
+          user_id: authUser.id,
+          role: 'captain',
+        },
+      ];
+    } else {
+      if (!Array.isArray(body.team_members) || body.team_members.length !== requiredSlots) {
+        return jsonError(
+          `This ${tournament.type} tournament requires exactly ${requiredSlots} team members.`,
+          400
+        );
+      }
+
+      // Member 1 MUST be the current authenticated user (captain)
+      const firstMember = body.team_members[0];
+      if (!firstMember || !firstMember.user_id || firstMember.user_id !== authUser.id) {
+        return jsonError(
+          'The 1st team member must be the registering user (you).',
+          400
+        );
+      }
+
+      // Validate all members: must have valid non-empty user_id, must be unique, no outsiders allowed
+      const seenUserIds = new Set<string>();
+      for (let i = 0; i < body.team_members.length; i++) {
+        const m = body.team_members[i];
+        if (!m || !m.user_id || typeof m.user_id !== 'string' || !m.user_id.trim()) {
+          return jsonError(
+            `Member ${i + 1} does not have a registered Glenn user account. Outsiders or manual entries are not allowed.`,
+            400
+          );
+        }
+
+        const trimmedId = m.user_id.trim();
+        if (seenUserIds.has(trimmedId)) {
+          return jsonError(
+            `Duplicate team member detected (member ${i + 1}). All team members must be unique registered users.`,
+            400
+          );
+        }
+        seenUserIds.add(trimmedId);
+      }
+
+      const allMemberIds = Array.from(seenUserIds);
+
+      // Verify that all members are registered inside the Glenn app (sensitive_userdata)
+      const { data: registeredUsers, error: userLookupError } = await supabaseAdmin
+        .from('sensitive_userdata')
+        .select('id')
+        .in('id', allMemberIds);
+
+      if (userLookupError || !registeredUsers || registeredUsers.length !== allMemberIds.length) {
+        return jsonError(
+          'One or more selected teammates are not registered Glenn users. Only registered in-app users are allowed.',
+          400
+        );
+      }
+
+      // Check if any teammate is already registered in this tournament
+      const { data: existingParticipants } = await supabaseAdmin
+        .from('tournament_participants')
+        .select('participant_id')
+        .eq('tournament_id', id)
+        .in('participant_id', allMemberIds)
+        .limit(1);
+
+      if (existingParticipants && existingParticipants.length > 0) {
+        return jsonError(
+          'One or more of your team members are already registered in this tournament.',
+          400
+        );
+      }
+
+      validatedTeamMembers = body.team_members.map((m, idx) => ({
+        user_id: m.user_id.trim(),
+        role: idx === 0 ? 'captain' : 'player',
+      }));
+    }
+
     let entryName = body.team_name?.trim();
 
     if (!entryName) {
@@ -139,7 +227,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       .insert({
         tournament_id: id,
         participant_id: authUser.id,
-        team_members: body.team_members || null,
+        team_members: validatedTeamMembers,
         fee_paid: entryFee,
         team_name: entryName,
         transaction_id: transactionId,
@@ -175,25 +263,11 @@ export async function POST(req: NextRequest, context: RouteContext) {
     }
 
     // 8. Create Entry Members
-    const membersToInsert = [
-      {
-        entry_id: entry.id,
-        user_id: authUser.id,
-        role: 'captain',
-      },
-    ];
-
-    if (!isSolo && Array.isArray(body.team_members)) {
-      for (const m of body.team_members) {
-        if (m.user_id && m.user_id !== authUser.id) {
-          membersToInsert.push({
-            entry_id: entry.id,
-            user_id: m.user_id,
-            role: m.role || 'player',
-          });
-        }
-      }
-    }
+    const membersToInsert = validatedTeamMembers.map((m) => ({
+      entry_id: entry.id,
+      user_id: m.user_id,
+      role: m.role || 'player',
+    }));
 
     await supabaseAdmin
       .from('tournament_entry_members')
