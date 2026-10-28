@@ -294,32 +294,25 @@ export async function GET(req: NextRequest, context: RouteContext) {
       .eq('group_id', groupId)
       .maybeSingle();
 
-    if (roomError || !room) {
+    // Check if group room or tournament level room credentials exist
+    const effectiveRoomId = (room?.room_id || tournament.roomid || '').trim();
+    const effectiveRoomPass = (room?.room_password || tournament.roompass || '').trim();
+    const hasAnyCredentials = Boolean(effectiveRoomId || effectiveRoomPass);
+
+    if (!hasAnyCredentials) {
       return jsonSuccess({
         ...baseInfo,
         available: false,
         message: 'Room credentials have not been created by the tournament host yet.',
         room_id: null,
         room_password: null,
+        room_pass: null,
       });
     }
 
-    // 8. Check room schedule & expiration
+    // 8. Check room expiration
     const now = new Date();
-    const isRoomActive = room.status === 'active';
-    const hasStarted = !room.available_at || new Date(room.available_at) <= now;
-    const isExpired = room.expires_at && new Date(room.expires_at) < now;
-
-    if (!isRoomActive || !hasStarted) {
-      return jsonSuccess({
-        ...baseInfo,
-        available: false,
-        message: 'Room credentials are not ready yet. They will appear here before match time.',
-        available_at: room.available_at,
-        room_id: null,
-        room_password: null,
-      });
-    }
+    const isExpired = room?.expires_at && new Date(room.expires_at) < now;
 
     if (isExpired) {
       return jsonSuccess({
@@ -328,16 +321,19 @@ export async function GET(req: NextRequest, context: RouteContext) {
         message: 'Room credentials for this match have expired.',
         room_id: null,
         room_password: null,
+        room_pass: null,
       });
     }
 
-    // 9. Return room credentials safely
+    // 9. Return room credentials safely (both room_password and room_pass for compatibility)
     return jsonSuccess({
       ...baseInfo,
       available: true,
-      room_id: room.room_id,
-      room_password: room.room_password,
-      expires_at: room.expires_at,
+      room_id: effectiveRoomId,
+      room_password: effectiveRoomPass,
+      room_pass: effectiveRoomPass,
+      expires_at: room?.expires_at || null,
+      available_at: room?.available_at || null,
     });
   } catch (err: any) {
     console.error('[My Room Exception]:', err);
