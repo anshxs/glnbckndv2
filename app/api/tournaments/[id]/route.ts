@@ -153,6 +153,14 @@ export async function GET(req: NextRequest, context: RouteContext) {
       }
     }
 
+    if (tournament && stages && stages.length > 0) {
+      if (!tournament.settings || typeof tournament.settings !== 'object') {
+        tournament.settings = {};
+      }
+      tournament.settings.stages_count = stages.length;
+      tournament.stages_count = stages.length;
+    }
+
     return jsonSuccess({
       tournament,
       stages: stages || [],

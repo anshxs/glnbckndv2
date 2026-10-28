@@ -25,6 +25,7 @@ export async function GET(req: NextRequest) {
     const filter = searchParams.get('filter') || 'all';
     const limit = Math.min(Math.max(parseInt(searchParams.get('limit') || '20', 10), 1), 50);
     const page = Math.max(parseInt(searchParams.get('page') || '0', 10), 0);
+    const targetUserId = searchParams.get('userId') || authUser.id;
     const offset = page * limit;
 
     const now = new Date().toISOString();
@@ -59,7 +60,7 @@ export async function GET(req: NextRequest) {
           game:games(id, name, icon_url, slug)
         )
       `)
-      .eq('participant_id', authUser.id)
+      .eq('participant_id', targetUserId)
       .order('created_at', { ascending: false });
 
     if (partError) {
@@ -104,7 +105,7 @@ export async function GET(req: NextRequest) {
       const { data: entries } = await supabaseAdmin
         .from('tournament_entries')
         .select('id, tournament_id, entry_name, status, entry_type')
-        .eq('captain_id', authUser.id)
+        .eq('captain_id', targetUserId)
         .in('tournament_id', tournamentIds);
 
       if (entries) {
