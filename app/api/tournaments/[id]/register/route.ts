@@ -171,9 +171,10 @@ export async function POST(req: NextRequest, context: RouteContext) {
       const allMemberIds = Array.from(seenUserIds);
 
       // Verify that all members are registered inside the Glenn app (sensitive_userdata)
+      // and verify that every member already has valid game details (ffuid, ffname) in their profile
       const { data: registeredUsers, error: userLookupError } = await supabaseAdmin
         .from('sensitive_userdata')
-        .select('id')
+        .select('id, ffuid, ffname, username, name')
         .in('id', allMemberIds);
 
       if (userLookupError || !registeredUsers || registeredUsers.length !== allMemberIds.length) {
@@ -181,6 +182,19 @@ export async function POST(req: NextRequest, context: RouteContext) {
           'One or more selected teammates are not registered Glenn users. Only registered in-app users are allowed.',
           400
         );
+      }
+
+      // Disallow any teammate whose profile does not already have game details set
+      for (const u of registeredUsers) {
+        const ffuid = u.ffuid?.trim();
+        const ffname = u.ffname?.trim();
+        if (!ffuid || !ffname) {
+          const playerName = u.username || u.name || 'A teammate';
+          return jsonError(
+            `${playerName} has not linked their Free Fire details on their profile. Each player must set their own game details in their Glenn profile.`,
+            400
+          );
+        }
       }
 
       // Check if any teammate is already registered in this tournament
@@ -198,10 +212,17 @@ export async function POST(req: NextRequest, context: RouteContext) {
         );
       }
 
-      validatedTeamMembers = body.team_members.map((m, idx) => ({
-        user_id: m.user_id.trim(),
-        role: idx === 0 ? 'captain' : 'player',
-      }));
+      const userMap = new Map(registeredUsers.map((u) => [u.id, u]));
+
+      validatedTeamMembers = body.team_members.map((m, idx) => {
+        const u = userMap.get(m.user_id.trim());
+        return {
+          user_id: m.user_id.trim(),
+          ffuid: u?.ffuid || m.ffuid || '',
+          ffname: u?.ffname || m.ffname || '',
+          role: idx === 0 ? 'captain' : 'player',
+        };
+      });
     }
 
     let entryName = body.team_name?.trim();
