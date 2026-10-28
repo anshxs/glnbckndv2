@@ -31,7 +31,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
     // 1. Verify tournament exists
     const { data: tournament, error: tourError } = await supabaseAdmin
       .from('tournaments')
-      .select('id, tournament_name, status, results_submitted')
+      .select('id, tournament_name, status, results_submitted, roomid, roompass')
       .eq('id', id)
       .single();
 
