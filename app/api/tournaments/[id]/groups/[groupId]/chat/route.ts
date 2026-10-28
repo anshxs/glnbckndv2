@@ -92,16 +92,10 @@ export async function GET(req: NextRequest, context: RouteContext) {
       });
     }
 
-    // 4. Fetch all members with user profiles
+    // 4. Fetch all members
     const { data: members, error: memError } = await supabaseAdmin
       .from('tournament_group_chat_members')
-      .select(`
-        id,
-        user_id,
-        role,
-        joined_at,
-        profile:sensitive_userdata(id, name, username, avatarurl)
-      `)
+      .select('id, user_id, role, joined_at')
       .eq('chat_id', chat.id)
       .order('joined_at', { ascending: true });
 
@@ -112,21 +106,36 @@ export async function GET(req: NextRequest, context: RouteContext) {
     // 5. Fetch recent messages
     const { data: messages, error: msgError } = await supabaseAdmin
       .from('tournament_group_chat_messages')
-      .select(`
-        id,
-        chat_id,
-        user_id,
-        message,
-        media_url,
-        created_at,
-        profile:sensitive_userdata(name, username, avatarurl)
-      `)
+      .select('id, chat_id, user_id, message, media_url, created_at')
       .eq('chat_id', chat.id)
       .order('created_at', { ascending: true })
       .limit(100);
 
     if (msgError) {
       console.error('[Group Chat Messages Error]:', msgError);
+    }
+
+    // Collect all user IDs to resolve profiles from sensitive_userdata
+    const allUserIds = new Set<string>();
+    for (const m of members || []) {
+      if (m.user_id) allUserIds.add(m.user_id);
+    }
+    for (const msg of messages || []) {
+      if (msg.user_id) allUserIds.add(msg.user_id);
+    }
+
+    const profilesMap = new Map<string, any>();
+    if (allUserIds.size > 0) {
+      const { data: profiles } = await supabaseAdmin
+        .from('sensitive_userdata')
+        .select('id, name, username, avatarurl')
+        .in('id', Array.from(allUserIds));
+
+      if (profiles) {
+        for (const p of profiles) {
+          profilesMap.set(p.id, p);
+        }
+      }
     }
 
     return jsonSuccess({
@@ -137,28 +146,34 @@ export async function GET(req: NextRequest, context: RouteContext) {
         chat_name: chat.chat_name,
         status: chat.status,
       },
-      members: (members || []).map((m: any) => ({
-        id: m.id,
-        user_id: m.user_id,
-        role: m.role,
-        joined_at: m.joined_at,
-        name: m.profile?.name || m.profile?.username || 'Gamer',
-        username: m.profile?.username || '',
-        avatar_url: m.profile?.avatarurl || null,
-      })),
+      members: (members || []).map((m: any) => {
+        const prof = profilesMap.get(m.user_id);
+        return {
+          id: m.id,
+          user_id: m.user_id,
+          role: m.role,
+          joined_at: m.joined_at,
+          name: prof?.name || prof?.username || 'Gamer',
+          username: prof?.username || '',
+          avatar_url: prof?.avatarurl || null,
+        };
+      }),
       total_members: (members || []).length,
-      messages: (messages || []).map((msg: any) => ({
-        id: msg.id,
-        chat_id: msg.chat_id,
-        user_id: msg.user_id,
-        message: msg.message,
-        media_url: msg.media_url,
-        created_at: msg.created_at,
-        name: msg.profile?.name || msg.profile?.username || 'Gamer',
-        username: msg.profile?.username || '',
-        avatar_url: msg.profile?.avatarurl || null,
-        is_mine: msg.user_id === authUser.id,
-      })),
+      messages: (messages || []).map((msg: any) => {
+        const prof = profilesMap.get(msg.user_id);
+        return {
+          id: msg.id,
+          chat_id: msg.chat_id,
+          user_id: msg.user_id,
+          message: msg.message,
+          media_url: msg.media_url,
+          created_at: msg.created_at,
+          name: prof?.name || prof?.username || 'Gamer',
+          username: prof?.username || '',
+          avatar_url: prof?.avatarurl || null,
+          is_mine: msg.user_id === authUser.id,
+        };
+      }),
     });
   } catch (err: any) {
     console.error('[Group Chat Exception]:', err);
@@ -217,21 +232,19 @@ export async function POST(req: NextRequest, context: RouteContext) {
         message,
         media_url: mediaUrl,
       })
-      .select(`
-        id,
-        chat_id,
-        user_id,
-        message,
-        media_url,
-        created_at,
-        profile:sensitive_userdata(name, username, avatarurl)
-      `)
+      .select('id, chat_id, user_id, message, media_url, created_at')
       .single();
 
     if (insertError || !newMsg) {
       console.error('[Insert Group Chat Message Error]:', insertError);
       return jsonError('Failed to send message', 500, insertError?.message || 'Insert failed');
     }
+
+    const { data: userProfile } = await supabaseAdmin
+      .from('sensitive_userdata')
+      .select('name, username, avatarurl')
+      .eq('id', authUser.id)
+      .maybeSingle();
 
     const formatted = {
       id: newMsg.id,
@@ -240,9 +253,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
       message: newMsg.message,
       media_url: newMsg.media_url,
       created_at: newMsg.created_at,
-      name: (newMsg as any).profile?.name || (newMsg as any).profile?.username || 'Gamer',
-      username: (newMsg as any).profile?.username || '',
-      avatar_url: (newMsg as any).profile?.avatarurl || null,
+      name: userProfile?.name || userProfile?.username || 'Gamer',
+      username: userProfile?.username || '',
+      avatar_url: userProfile?.avatarurl || null,
       is_mine: true,
     };
 
