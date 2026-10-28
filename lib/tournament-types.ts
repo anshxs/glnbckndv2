@@ -99,6 +99,8 @@ export interface RegisterTournamentInput {
     username?: string;
     name?: string;
     avatar_url?: string;
+    ffuid?: string;
+    ffname?: string;
     role?: MemberRole;
   }> | null;
   metadata?: Record<string, any>;
