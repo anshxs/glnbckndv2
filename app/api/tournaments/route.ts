@@ -30,8 +30,24 @@ export async function GET(req: NextRequest) {
 
     const now = new Date().toISOString();
 
-    // Optional user authentication to determine registration badges
+    // Optional user authentication to determine registration badges & visibility
     const user = await getAuthenticatedUser(req);
+    let userParticipants: Array<{
+      tournament_id: string;
+      id: string;
+      check_in_status: string;
+      slot_number: number | null;
+    }> = [];
+
+    if (user) {
+      const { data: participants } = await supabaseAdmin
+        .from('tournament_participants')
+        .select('tournament_id, id, check_in_status, slot_number')
+        .eq('participant_id', user.id);
+      userParticipants = participants || [];
+    }
+
+    const userRegisteredTournamentIds = userParticipants.map((p) => p.tournament_id);
 
     let query = supabaseAdmin
       .from('tournaments')
@@ -75,11 +91,13 @@ export async function GET(req: NextRequest) {
     if (filter === 'upcoming') {
       query = query
         .eq('results_submitted', false)
+        .neq('status', 'completed')
         .gte('tournament_datetime', now)
         .order('tournament_datetime', { ascending: true });
     } else if (filter === 'ongoing') {
       query = query
         .eq('results_submitted', false)
+        .neq('status', 'completed')
         .lte('tournament_datetime', now)
         .order('tournament_datetime', { ascending: false });
     } else if (filter === 'completed') {
@@ -87,8 +105,21 @@ export async function GET(req: NextRequest) {
         .or('results_submitted.eq.true,status.eq.completed')
         .order('tournament_datetime', { ascending: false });
     } else {
-      // 'all'
-      query = query.order('tournament_datetime', { ascending: false });
+      // 'all' (main tournaments feed):
+      // Don't show tournaments that are completed and not registered.
+      // Show registered tournaments until paid out.
+      if (userRegisteredTournamentIds.length > 0) {
+        query = query
+          .or(
+            `and(results_submitted.eq.false,status.neq.completed),and(id.in.(${userRegisteredTournamentIds.join(',')}),payout_status.neq.paid)`
+          )
+          .order('tournament_datetime', { ascending: false });
+      } else {
+        query = query
+          .eq('results_submitted', false)
+          .neq('status', 'completed')
+          .order('tournament_datetime', { ascending: false });
+      }
     }
 
     if (category) {
@@ -122,27 +153,14 @@ export async function GET(req: NextRequest) {
 
     const items = tournaments || [];
 
-    // If authenticated, batch fetch participant records for these tournaments
-    let registeredMap: Record<string, { participant_id: string; check_in_status: string; slot_number: number | null }> = {};
-    if (user && items.length > 0) {
-      const tournamentIds = items.map((t) => t.id);
-      const { data: participants } = await supabaseAdmin
-        .from('tournament_participants')
-        .select('tournament_id, id, check_in_status, slot_number')
-        .eq('participant_id', user.id)
-        .in('tournament_id', tournamentIds);
-
-      if (participants) {
-        registeredMap = participants.reduce((acc, p) => {
-          acc[p.tournament_id] = {
-            participant_id: p.id,
-            check_in_status: p.check_in_status,
-            slot_number: p.slot_number,
-          };
-          return acc;
-        }, {} as typeof registeredMap);
-      }
-    }
+    const registeredMap = userParticipants.reduce((acc, p) => {
+      acc[p.tournament_id] = {
+        participant_id: p.id,
+        check_in_status: p.check_in_status,
+        slot_number: p.slot_number,
+      };
+      return acc;
+    }, {} as Record<string, { participant_id: string; check_in_status: string; slot_number: number | null }>);
 
     const enriched = items.map((t) => {
       const reg = registeredMap[t.id];
@@ -155,9 +173,20 @@ export async function GET(req: NextRequest) {
       };
     });
 
+    const visible = enriched.filter((t) => {
+      const isCompleted = t.results_submitted === true || t.status === 'completed';
+      const isPaidOut = t.payout_status === 'paid';
+      if (t.is_registered) {
+        // Show registered tournaments until paid out
+        return !isPaidOut;
+      }
+      // Don't show non-registered tournaments if they are completed
+      return !isCompleted;
+    });
+
     return jsonSuccess({
-      tournaments: enriched,
-      total_count: count ?? enriched.length,
+      tournaments: visible,
+      total_count: count ?? visible.length,
       page,
       limit,
       has_more: count ? offset + items.length < count : items.length === limit,
