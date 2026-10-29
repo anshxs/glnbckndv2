@@ -218,25 +218,47 @@ export async function GET(req: NextRequest, context: RouteContext) {
     const group = groupEntry.group as any;
     const groupId = group.id;
 
-    // 5. Fetch group result if available
+    // 5. Fetch group results (both user result and full group leaderboard)
     let groupResult: any = null;
-    const { data: res } = await supabaseAdmin
-      .from('tournament_group_results')
-      .select('*')
-      .eq('group_id', groupId)
-      .eq('entry_id', entryId)
-      .maybeSingle();
+    let allGroupResultsFormatted: any[] = [];
 
-    if (res) {
-      groupResult = {
-        rank: res.rank,
-        kills: res.kills,
-        placement_points: Number(res.placement_points || 0),
-        bonus_points: Number(res.bonus_points || 0),
-        penalty_points: Number(res.penalty_points || 0),
-        total_points: Number(res.total_points || 0),
-        verified: res.verified,
-      };
+    const { data: allGroupResults } = await supabaseAdmin
+      .from('tournament_group_results')
+      .select(`
+        id,
+        entry_id,
+        rank,
+        kills,
+        placement_points,
+        bonus_points,
+        penalty_points,
+        total_points,
+        verified,
+        entry:tournament_entries(id, entry_name)
+      `)
+      .eq('group_id', groupId)
+      .order('rank', { ascending: true });
+
+    if (allGroupResults && allGroupResults.length > 0) {
+      allGroupResultsFormatted = allGroupResults.map((r: any) => ({
+        id: r.id,
+        entry_id: r.entry_id,
+        team_name: (r.entry as any)?.entry_name || 'Team',
+        rank: r.rank,
+        kills: r.kills,
+        placement_points: Number(r.placement_points || 0),
+        bonus_points: Number(r.bonus_points || 0),
+        penalty_points: Number(r.penalty_points || 0),
+        total_points: Number(r.total_points || 0),
+        verified: r.verified,
+        is_advanced: false,
+        is_my_entry: r.entry_id === entryId,
+      }));
+
+      const myRes = allGroupResultsFormatted.find((r) => r.entry_id === entryId);
+      if (myRes) {
+        groupResult = myRes;
+      }
     }
 
     // 6. Check if next stage groups have been assigned to this entry
@@ -284,6 +306,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
       scheduled_at: group.scheduled_at,
       results_submitted: tournament.results_submitted,
       result: groupResult,
+      group_results: allGroupResultsFormatted,
       is_next_stage_announced: isNextStageAnnounced,
     };
 

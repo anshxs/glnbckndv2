@@ -317,8 +317,53 @@ export async function POST(req: NextRequest, context: RouteContext) {
           .order('group_number', { ascending: true });
 
         if (groups && groups.length > 0) {
-          // Count current entries for each group
           const groupIds = groups.map((g) => g.id);
+
+          // 1. Fetch room credentials to identify groups that have already started or had creds issued
+          const { data: groupRooms } = await supabaseAdmin
+            .from('tournament_group_rooms')
+            .select('group_id, room_id, room_password, status, available_at')
+            .in('group_id', groupIds);
+
+          // 2. Fetch results to identify groups that have already played / have scores recorded
+          const { data: existingGroupResults } = await supabaseAdmin
+            .from('tournament_group_results')
+            .select('group_id')
+            .in('group_id', groupIds);
+
+          // Identify locked groups (started playing or room creds already given)
+          const lockedGroupIds = new Set<string>();
+
+          for (const gr of groupRooms || []) {
+            const hasRoomId = Boolean(gr.room_id && gr.room_id.trim() !== '');
+            const hasRoomPass = Boolean(gr.room_password && gr.room_password.trim() !== '');
+            const isRoomActiveOrStarted =
+              gr.status === 'active' ||
+              gr.status === 'in_progress' ||
+              gr.status === 'completed';
+
+            if (hasRoomId || hasRoomPass || isRoomActiveOrStarted) {
+              lockedGroupIds.add(gr.group_id);
+            }
+          }
+
+          for (const res of existingGroupResults || []) {
+            if (res.group_id) {
+              lockedGroupIds.add(res.group_id);
+            }
+          }
+
+          for (const g of groups) {
+            if (
+              g.status === 'in_progress' ||
+              g.status === 'ongoing' ||
+              g.status === 'completed'
+            ) {
+              lockedGroupIds.add(g.id);
+            }
+          }
+
+          // Count current entries for each group
           const { data: existingGroupEntries } = await supabaseAdmin
             .from('tournament_group_entries')
             .select('group_id, slot_number')
@@ -337,20 +382,62 @@ export async function POST(req: NextRequest, context: RouteContext) {
             }
           }
 
-          // Pick the first group with available capacity (fill up sequentially)
-          let targetGroup = groups.find((g) => {
+          // Filter out groups that have already started playing or room creds are given
+          const eligibleGroups = groups.filter((g) => !lockedGroupIds.has(g.id));
+
+          // Pick the first unlocked group with available capacity (fill up sequentially)
+          let targetGroup = eligibleGroups.find((g) => {
             const count = groupEntryCounts.get(g.id) || 0;
             const max = g.max_entries || stage1.group_size || 12;
             return count < max;
           });
 
-          // If all groups are at or above max, fallback to the group with least entries
+          // If all unlocked groups are full (or all existing groups are locked), create the next group in Stage 1!
           if (!targetGroup) {
-            targetGroup = [...groups].sort((a, b) => {
-              const countA = groupEntryCounts.get(a.id) || 0;
-              const countB = groupEntryCounts.get(b.id) || 0;
-              return countA - countB;
-            })[0];
+            const nextGroupNumber =
+              (groups.length > 0 ? Math.max(...groups.map((g) => g.group_number || 0)) : 0) + 1;
+            const nextLetter = String.fromCharCode(65 + ((nextGroupNumber - 1) % 26));
+            const nextGroupName = `Group ${nextLetter}${
+              nextGroupNumber > 26 ? `-${Math.ceil(nextGroupNumber / 26)}` : ''
+            }`;
+
+            const { data: newGroup, error: newGroupErr } = await supabaseAdmin
+              .from('tournament_groups')
+              .insert({
+                stage_id: stage1.id,
+                group_number: nextGroupNumber,
+                group_name: nextGroupName,
+                max_entries: stage1.group_size || 12,
+                status: 'pending',
+              })
+              .select()
+              .single();
+
+            if (!newGroupErr && newGroup) {
+              // Create pending room for new group
+              await supabaseAdmin.from('tournament_group_rooms').insert({
+                group_id: newGroup.id,
+                room_id: '',
+                room_password: '',
+                status: 'pending',
+              });
+
+              // Create chat for new group
+              await supabaseAdmin.from('tournament_group_chats').insert({
+                group_id: newGroup.id,
+                chat_name: `${stage1.stage_name} - ${nextGroupName}`,
+                status: 'active',
+              });
+
+              targetGroup = newGroup;
+            } else if (eligibleGroups.length > 0) {
+              // Fallback to unlocked group with least entries
+              targetGroup = [...eligibleGroups].sort((a, b) => {
+                const countA = groupEntryCounts.get(a.id) || 0;
+                const countB = groupEntryCounts.get(b.id) || 0;
+                return countA - countB;
+              })[0];
+            }
           }
 
           if (targetGroup) {
