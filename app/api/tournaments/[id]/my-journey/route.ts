@@ -112,6 +112,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
 
     // Map group assignments by stage_id
     const groupMap: Record<string, any> = {};
+    const assignedGroupIds: string[] = [];
     for (const ge of groupEntries || []) {
       const g = (ge.group as any);
       if (g && g.stage_id) {
@@ -120,6 +121,51 @@ export async function GET(req: NextRequest, context: RouteContext) {
           slot_number: ge.slot_number,
           entry_status: ge.status,
         };
+        assignedGroupIds.push(g.id);
+      }
+    }
+
+    // Fetch full group results for each assigned group (all competitor teams)
+    const allGroupResultsMap: Record<string, any[]> = {};
+    if (assignedGroupIds.length > 0) {
+      const { data: allGroupResults } = await supabaseAdmin
+        .from('tournament_group_results')
+        .select(`
+          id,
+          group_id,
+          entry_id,
+          rank,
+          kills,
+          placement_points,
+          bonus_points,
+          penalty_points,
+          total_points,
+          verified,
+          entry:tournament_entries(id, entry_name)
+        `)
+        .in('group_id', assignedGroupIds)
+        .order('rank', { ascending: true });
+
+      if (allGroupResults) {
+        for (const gr of allGroupResults) {
+          if (!allGroupResultsMap[gr.group_id]) {
+            allGroupResultsMap[gr.group_id] = [];
+          }
+          allGroupResultsMap[gr.group_id].push({
+            id: gr.id,
+            entry_id: gr.entry_id,
+            team_name: (gr.entry as any)?.entry_name || 'Team',
+            rank: gr.rank,
+            kills: gr.kills,
+            placement_points: Number(gr.placement_points || 0),
+            bonus_points: Number(gr.bonus_points || 0),
+            penalty_points: Number(gr.penalty_points || 0),
+            total_points: Number(gr.total_points || 0),
+            verified: gr.verified,
+            is_advanced: false,
+            is_my_entry: gr.entry_id === entry.id,
+          });
+        }
       }
     }
 
@@ -147,6 +193,13 @@ export async function GET(req: NextRequest, context: RouteContext) {
       const isQualified =
         advancement != null ||
         (result != null && qualCount > 0 && result.rank <= qualCount);
+
+      const stageGroupResults = assignedGroup
+        ? (allGroupResultsMap[assignedGroup.id] || []).map((r) => ({
+            ...r,
+            is_advanced: qualCount > 0 ? r.rank <= qualCount : false,
+          }))
+        : [];
 
       return {
         stage_id: stage.id,
@@ -177,6 +230,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
               is_qualifying: isQualified,
             }
           : null,
+        group_results: stageGroupResults,
         advancement: advancement
           ? {
               id: advancement.id,
