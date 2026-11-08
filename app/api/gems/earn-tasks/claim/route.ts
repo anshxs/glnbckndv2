@@ -63,3 +63,4 @@ export async function POST(req: NextRequest) {
     return jsonError(err?.message || 'Failed to claim task reward.', 500);
   }
 }
+

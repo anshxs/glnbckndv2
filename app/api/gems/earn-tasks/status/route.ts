@@ -41,3 +41,4 @@ async function handleStatus(req: NextRequest) {
     return jsonError(err?.message || 'Failed to fetch task statuses.', 500);
   }
 }
+
