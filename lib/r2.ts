@@ -1,0 +1,61 @@
+import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+
+const R2_ACCOUNT_ID = process.env.R2_ACCOUNT_ID || '';
+const R2_ACCESS_KEY_ID = process.env.R2_ACCESS_KEY_ID || '';
+const R2_SECRET_ACCESS_KEY = process.env.R2_SECRET_ACCESS_KEY || '';
+const R2_BUCKET_NAME = process.env.R2_BUCKET_NAME || 'glenn-sparks';
+
+// Initialize S3 client for Cloudflare R2
+export const r2Client = new S3Client({
+  region: 'auto',
+  endpoint: `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+  credentials: {
+    accessKeyId: R2_ACCESS_KEY_ID,
+    secretAccessKey: R2_SECRET_ACCESS_KEY,
+  },
+});
+
+export const r2BucketName = R2_BUCKET_NAME;
+
+/**
+ * Generate a pre-signed PUT URL for uploading video directly to Cloudflare R2.
+ * Valid for 15 minutes.
+ */
+export async function generateR2UploadUrl({
+  key,
+  contentType,
+  contentLength,
+}: {
+  key: string;
+  contentType: string;
+  contentLength?: number;
+}): Promise<string> {
+  const command = new PutObjectCommand({
+    Bucket: r2BucketName,
+    Key: key,
+    ContentType: contentType,
+    ...(contentLength ? { ContentLength: contentLength } : {}),
+  });
+
+  return getSignedUrl(r2Client, command, { expiresIn: 900 }); // 15 minutes
+}
+
+/**
+ * Generate a pre-signed GET URL for securely streaming or downloading video from Cloudflare R2.
+ * Valid for 6 hours by default.
+ */
+export async function generateR2PlaybackUrl({
+  key,
+  expiresIn = 21600, // 6 hours
+}: {
+  key: string;
+  expiresIn?: number;
+}): Promise<string> {
+  const command = new GetObjectCommand({
+    Bucket: r2BucketName,
+    Key: key,
+  });
+
+  return getSignedUrl(r2Client, command, { expiresIn });
+}

@@ -1,5 +1,6 @@
 import { supabaseAdmin } from './supabase';
 import { SparkVideoRecord } from './types';
+import { resolveVideoPlaybackUrl } from './r2-utils';
 
 /**
  * Extracts hashtags from caption text.
@@ -366,30 +367,43 @@ export async function enrichVideoRecords(
   const savedSet = new Set<string>();
   userSavesRes.data?.forEach((s) => savedSet.add(s.video_id));
 
-  return videos.map((v) => ({
-    id: v.id,
-    creator_id: v.creator_id,
-    video_url: v.video_url,
-    thumbnail_url: v.thumbnail_url,
-    caption: v.caption,
-    duration_ms: v.duration_ms ?? 0,
-    category: v.category,
-    audio_id: v.audio_id,
-    visibility: v.visibility,
-    status: v.status,
-    moderation_status: v.moderation_status,
-    view_count: v.view_count ?? 0,
-    like_count: v.like_count ?? 0,
-    comment_count: v.comment_count ?? 0,
-    share_count: v.share_count ?? 0,
-    save_count: v.save_count ?? 0,
-    created_at: v.created_at,
-    updated_at: v.updated_at,
-    creator: creatorMap.get(v.creator_id) || null,
-    tags: tagsMap.get(v.id) || [],
-    is_liked: likedSet.has(v.id) || v.is_liked === true,
-    is_saved: savedSet.has(v.id) || v.is_saved === true,
-  }));
+  const resolvedVideos = await Promise.all(
+    videos.map(async (v) => {
+      let resolvedUrl = v.video_url;
+      try {
+        resolvedUrl = await resolveVideoPlaybackUrl(v.video_url);
+      } catch (err) {
+        console.error('[Playback URL Resolve Error]:', err);
+      }
+
+      return {
+        id: v.id,
+        creator_id: v.creator_id,
+        video_url: resolvedUrl,
+        thumbnail_url: v.thumbnail_url,
+        caption: v.caption,
+        duration_ms: v.duration_ms ?? 0,
+        category: v.category,
+        audio_id: v.audio_id,
+        visibility: v.visibility,
+        status: v.status,
+        moderation_status: v.moderation_status,
+        view_count: v.view_count ?? 0,
+        like_count: v.like_count ?? 0,
+        comment_count: v.comment_count ?? 0,
+        share_count: v.share_count ?? 0,
+        save_count: v.save_count ?? 0,
+        created_at: v.created_at,
+        updated_at: v.updated_at,
+        creator: creatorMap.get(v.creator_id) || null,
+        tags: tagsMap.get(v.id) || [],
+        is_liked: likedSet.has(v.id) || v.is_liked === true,
+        is_saved: savedSet.has(v.id) || v.is_saved === true,
+      };
+    })
+  );
+
+  return resolvedVideos;
 }
 
 /**
