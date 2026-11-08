@@ -30,12 +30,31 @@ export async function POST(req: NextRequest) {
     return jsonError('Invalid JSON request body.');
   }
 
-  const contentType = typeof body.contentType === 'string' ? body.contentType.trim().toLowerCase() : '';
+  const contentType = (
+    typeof body.contentType === 'string'
+      ? body.contentType
+      : typeof body.content_type === 'string'
+      ? body.content_type
+      : 'video/mp4'
+  ).trim().toLowerCase();
+
   if (!contentType.startsWith('video/')) {
     return jsonError('Only video content types (e.g. video/mp4) are allowed.');
   }
 
-  const fileSize = typeof body.fileSize === 'number' ? body.fileSize : undefined;
+  const fileSize =
+    typeof body.fileSize === 'number'
+      ? body.fileSize
+      : typeof body.file_size === 'number'
+      ? body.file_size
+      : undefined;
+
+  const durationMs =
+    typeof body.durationMs === 'number'
+      ? body.durationMs
+      : typeof body.duration_ms === 'number'
+      ? body.duration_ms
+      : undefined;
   if (fileSize && (fileSize <= 0 || fileSize > MAX_VIDEO_SIZE_BYTES)) {
     return jsonError(`Video size must be between 1 byte and ${MAX_VIDEO_SIZE_BYTES / (1024 * 1024)}MB.`);
   }
