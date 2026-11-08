@@ -3,6 +3,7 @@ import { supabaseAdmin } from '@/lib/supabase';
 import { requireAuth } from '@/lib/auth';
 import { jsonSuccess, jsonError, jsonUnauthorized } from '@/lib/api-response';
 import { enrichVideoRecords } from '@/lib/algorithm';
+import { deleteR2Object } from '@/lib/r2';
 
 /**
  * GET /api/sparks/videos/[id]
@@ -78,6 +79,18 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
 
   if (delErr) {
     return jsonError('Failed to delete video.', 500, delErr.message);
+  }
+
+  // Attempt to delete video file from R2 storage if stored there
+  if (video.video_url) {
+    let r2Key = video.video_url;
+    if (r2Key.includes('sparks/')) {
+      const idx = r2Key.indexOf('sparks/');
+      r2Key = r2Key.substring(idx).split('?')[0];
+    }
+    deleteR2Object({ key: r2Key }).catch((e) => {
+      console.error('[Delete Spark R2 Error]:', e);
+    });
   }
 
   return jsonSuccess({ message: 'Video deleted successfully', id });

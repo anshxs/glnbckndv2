@@ -1,4 +1,4 @@
-import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 const R2_ACCOUNT_ID = process.env.R2_ACCOUNT_ID || '';
@@ -59,3 +59,19 @@ export async function generateR2PlaybackUrl({
 
   return getSignedUrl(r2Client, command, { expiresIn });
 }
+
+/**
+ * Delete an object from Cloudflare R2 bucket.
+ */
+export async function deleteR2Object({ key }: { key: string }): Promise<void> {
+  try {
+    const command = new DeleteObjectCommand({
+      Bucket: r2BucketName,
+      Key: key,
+    });
+    await r2Client.send(command);
+  } catch (err) {
+    console.error('[R2 Delete Object Error]:', err);
+  }
+}
+
