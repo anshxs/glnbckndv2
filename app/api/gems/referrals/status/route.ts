@@ -33,3 +33,4 @@ export async function GET(req: NextRequest) {
     return jsonError(err?.message || 'Failed to fetch referral status.', 500);
   }
 }
+

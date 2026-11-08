@@ -62,3 +62,4 @@ export async function POST(req: NextRequest) {
     return jsonError(err?.message || 'Failed to claim referral reward.', 500);
   }
 }
+
