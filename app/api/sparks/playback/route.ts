@@ -42,9 +42,13 @@ export async function GET(req: NextRequest) {
       return jsonError('This video is private.', 403);
     }
 
-    const rawUrl = video.video_url;
+    const rawUrl = video.video_url || '';
     if (rawUrl.startsWith('r2://')) {
       objectKey = rawUrl.replace('r2://', '');
+    } else if (rawUrl.includes('/sparks/')) {
+      objectKey = 'sparks/' + rawUrl.split('/sparks/')[1];
+    } else if (rawUrl.startsWith('sparks/')) {
+      objectKey = rawUrl;
     } else if (rawUrl.includes('.r2.cloudflarestorage.com/')) {
       const parts = rawUrl.split('.r2.cloudflarestorage.com/')[1];
       objectKey = parts.includes('/') ? parts.substring(parts.indexOf('/') + 1) : parts;
