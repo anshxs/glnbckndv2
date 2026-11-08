@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { requireAuth } from '@/lib/auth';
 import { jsonSuccess, jsonError, jsonUnauthorized } from '@/lib/api-response';
 import { generateR2UploadUrl } from '@/lib/r2';
+import { MAX_VIDEO_SIZE_BYTES, VIDEO_COMPRESSION_THRESHOLD_BYTES } from '@/lib/video-compress';
 import crypto from 'crypto';
 
 /**
@@ -35,9 +36,8 @@ export async function POST(req: NextRequest) {
   }
 
   const fileSize = typeof body.fileSize === 'number' ? body.fileSize : undefined;
-  const maxSizeBytes = 120 * 1024 * 1024; // 120MB max
-  if (fileSize && (fileSize <= 0 || fileSize > maxSizeBytes)) {
-    return jsonError('Video size must be between 1 byte and 120MB.');
+  if (fileSize && (fileSize <= 0 || fileSize > MAX_VIDEO_SIZE_BYTES)) {
+    return jsonError(`Video size must be between 1 byte and ${MAX_VIDEO_SIZE_BYTES / (1024 * 1024)}MB.`);
   }
 
   // Generate unique secure object key: sparks/{creator_id}/{timestamp}_{random}.mp4
@@ -57,6 +57,8 @@ export async function POST(req: NextRequest) {
       key,
       uploadUrl,
       expiresInSeconds: 900,
+      compressionThresholdBytes: VIDEO_COMPRESSION_THRESHOLD_BYTES,
+      maxSizeBytes: MAX_VIDEO_SIZE_BYTES,
       headers: {
         'Content-Type': contentType,
       },

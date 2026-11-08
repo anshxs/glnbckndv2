@@ -4,6 +4,7 @@ import { requireAuth, getAuthenticatedUser } from '@/lib/auth';
 import { jsonSuccess, jsonError, jsonUnauthorized } from '@/lib/api-response';
 import { extractHashtags, enrichVideoRecords } from '@/lib/algorithm';
 import { CreateSparkVideoInput } from '@/lib/types';
+import { compressR2VideoIfNeeded } from '@/lib/video-compress';
 
 /**
  * POST /api/sparks/videos
@@ -31,11 +32,14 @@ export async function POST(req: NextRequest) {
   // 1. Strict payload extraction (whitelist ONLY allowed fields)
   let video_url: string = typeof body.video_url === 'string' ? body.video_url.trim() : '';
 
+  // Extract r2 key if passed
+  const r2Key: string | null = typeof body.key === 'string' && body.key.trim().length > 0 ? body.key.trim() : null;
+
   // If client passes an R2 key or key field, resolve to full storage endpoint URL
-  if (!video_url && typeof body.key === 'string' && body.key.trim().length > 0) {
+  if (!video_url && r2Key) {
     const r2Account = process.env.R2_ACCOUNT_ID || 'account';
     const r2Bucket = process.env.R2_BUCKET_NAME || 'glenn-sparks';
-    video_url = `https://${r2Account}.r2.cloudflarestorage.com/${r2Bucket}/${body.key.trim()}`;
+    video_url = `https://${r2Account}.r2.cloudflarestorage.com/${r2Bucket}/${r2Key}`;
   }
   const thumbnail_url: string | null =
     typeof body.thumbnail_url === 'string' && body.thumbnail_url.trim().length > 0
@@ -115,6 +119,13 @@ export async function POST(req: NextRequest) {
   if (insertError || !video) {
     console.error('[Sparks Upload Error]:', insertError);
     return jsonError('Failed to create video record in database.', 500, insertError?.message);
+  }
+
+  // Trigger background compression if uploaded file in R2 exceeds 25MB threshold
+  if (r2Key) {
+    compressR2VideoIfNeeded(r2Key).catch((err) => {
+      console.error('[Background Video Compression Error]:', err);
+    });
   }
 
   // 4. Extract and insert tags from caption (#tag) and optional payload tags
