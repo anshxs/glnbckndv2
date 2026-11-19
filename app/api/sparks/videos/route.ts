@@ -89,6 +89,31 @@ export async function POST(req: NextRequest) {
     return jsonError('thumbnail_url must be a valid http/https URL.');
   }
 
+  // 2.5 Idempotency check: prevent duplicate spark creation for the same video_url
+  const { data: existingVideo } = await supabaseAdmin
+    .from('sparks_videos')
+    .select('*')
+    .eq('creator_id', authUser.id)
+    .eq('video_url', video_url)
+    .maybeSingle();
+
+  if (existingVideo) {
+    console.log(`[Sparks Upload] Existing video found for ${video_url} (${existingVideo.id}). Preventing duplicate.`);
+    // If the existing record is missing a thumbnail but this call provides one, update it!
+    if (!existingVideo.thumbnail_url && thumbnail_url) {
+      await supabaseAdmin
+        .from('sparks_videos')
+        .update({
+          thumbnail_url,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', existingVideo.id);
+      existingVideo.thumbnail_url = thumbnail_url;
+    }
+    const [enriched] = await enrichVideoRecords([existingVideo], authUser.id);
+    return jsonSuccess(enriched, 200);
+  }
+
   // 3. Insert video using service role client
   const insertPayload = {
     creator_id: authUser.id,
