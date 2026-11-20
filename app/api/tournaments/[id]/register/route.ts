@@ -549,8 +549,6 @@ export async function POST(req: NextRequest, context: RouteContext) {
                 en: `You are officially registered for ${tournament.tournament_name}${groupInfo}! Tap to view match details.`,
               },
               priority: 10,
-              existing_android_channel_id: 'chat_messages_v3',
-              android_channel_id: 'chat_messages_v3',
               android_accent_color: 'FF84EA00',
               android_sound: 'default',
               data: {
@@ -589,8 +587,6 @@ export async function POST(req: NextRequest, context: RouteContext) {
           },
           payload: {
             priority: 10,
-            existing_android_channel_id: 'chat_messages_v3',
-            android_channel_id: 'chat_messages_v3',
             android_accent_color: 'FF84EA00',
             screen: 'tournament_detail',
             tournament_id: id,

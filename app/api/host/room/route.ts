@@ -177,8 +177,6 @@ async function dispatchRoomPushNotifications(groupId: string, roomId: string, ro
         headings: { en: title },
         contents: { en: message },
         priority: 10,
-        existing_android_channel_id: 'chat_messages_v3',
-        android_channel_id: 'chat_messages_v3',
         android_accent_color: 'FF84EA00',
         android_sound: 'default',
         data: {

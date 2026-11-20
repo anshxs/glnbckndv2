@@ -286,33 +286,40 @@ export async function POST(req: NextRequest) {
     // 2. Verify group assignment
     const { data: group, error: groupError } = await supabaseAdmin
       .from('tournament_groups')
-      .select(`
-        id,
-        group_name,
-        group_number,
-        host_id,
-        stage_id,
-        stage:tournament_stages(
-          id,
-          tournament_id,
-          stage_number,
-          stage_name,
-          qualification_count,
-          group_size,
-          groups_count,
-          tournament:tournaments(id, tournament_name)
-        )
-      `)
+      .select('id, group_name, group_number, host_id, stage_id, status, scheduled_at, host_reward_gems, host_reward_credited')
       .eq('id', group_id)
       .maybeSingle();
 
     if (groupError || !group) {
+      console.error('[Host POST Results - Group Lookup Error]:', groupError);
       return jsonNotFound('Tournament group not found');
     }
 
     if (group.host_id !== host.id && group.host_id !== host.user_id && group.host_id !== authUser.id) {
       return jsonForbidden('You are not assigned as the host of this match group');
     }
+
+    // Load stage and tournament info for group without fragile nested embedding
+    let stageRecord: any = null;
+    let tournamentRecord: any = null;
+    if (group.stage_id) {
+      const { data: stg } = await supabaseAdmin
+        .from('tournament_stages')
+        .select('id, tournament_id, stage_number, stage_name, qualification_count, group_size, groups_count, host_reward_gems')
+        .eq('id', group.stage_id)
+        .maybeSingle();
+      stageRecord = stg;
+      if (stageRecord?.tournament_id) {
+        const { data: tourney } = await supabaseAdmin
+          .from('tournaments')
+          .select('id, tournament_name, host_reward_gems')
+          .eq('id', stageRecord.tournament_id)
+          .maybeSingle();
+        tournamentRecord = tourney;
+      }
+    }
+    const fullStage = stageRecord ? { ...stageRecord, tournament: tournamentRecord } : null;
+    (group as any).stage = fullStage;
 
     // 3. Upsert results
     const now = new Date().toISOString();
@@ -383,7 +390,7 @@ export async function POST(req: NextRequest) {
     // 4. Update group status and credit host reward gems if marked completed
     let gemsEarned = 0;
     if (mark_completed) {
-      const stageObj = group.stage as any;
+      const stageObj = fullStage as any;
       const tourneyObj = stageObj?.tournament as any;
 
       const rewardAmount =
@@ -414,7 +421,7 @@ export async function POST(req: NextRequest) {
         if (currentWallet) {
           await supabaseAdmin
             .from('wallets')
-            .update({ balance: newBal, updated_at: now })
+            .update({ balance: newBal, last_updated: now })
             .eq('user_id', authUser.id);
         } else {
           await supabaseAdmin
@@ -423,7 +430,7 @@ export async function POST(req: NextRequest) {
               user_id: authUser.id,
               balance: newBal,
               created_at: now,
-              updated_at: now,
+              last_updated: now,
             });
         }
 
@@ -457,7 +464,7 @@ export async function POST(req: NextRequest) {
     await handleCompletionAndAdvancement({
       groupId: group_id,
       groupName: group.group_name,
-      currentStage: group.stage as any,
+      currentStage: fullStage,
       markCompleted: Boolean(mark_completed),
     });
 
@@ -490,10 +497,12 @@ async function sendOneSignalPush({
 }) {
   const onesignalAppId = process.env.ONESIGNAL_APP_ID || 'c7ea5ec3-5002-4bb3-ae91-6f7a0786dadb';
   const onesignalApiKey =
+    process.env.ONESIGNAL_REST_KEY ||
     process.env.ONESIGNAL_REST_API_KEY ||
     'os_v2_app_y7vf5q2qajf3hlurn55apbw23nfdfdhwb3eeikvyzhuxadqspwu6mavx4hm3x5wvht4zbz4odqennn327pfr7j3ngdhqe7ynuege3ay';
 
-  if (!onesignalAppId || !onesignalApiKey || targetUserIds.length === 0) return;
+  const cleanUserIds = Array.from(new Set((targetUserIds || []).filter(Boolean)));
+  if (!onesignalAppId || !onesignalApiKey || cleanUserIds.length === 0) return;
 
   try {
     const res = await fetch('https://onesignal.com/api/v1/notifications', {
@@ -505,15 +514,13 @@ async function sendOneSignalPush({
       body: JSON.stringify({
         app_id: onesignalAppId,
         include_aliases: {
-          external_id: targetUserIds,
+          external_id: cleanUserIds,
         },
-        include_external_user_ids: targetUserIds,
+        include_external_user_ids: cleanUserIds,
         target_channel: 'push',
         headings: { en: title },
         contents: { en: message },
         priority: 10,
-        existing_android_channel_id: 'chat_messages_v3',
-        android_channel_id: 'chat_messages_v3',
         android_accent_color: 'FF84EA00',
         android_sound: 'default',
         data,
