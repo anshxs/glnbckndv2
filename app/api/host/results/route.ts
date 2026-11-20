@@ -380,20 +380,21 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 4. Optionally update group status to completed
+    // 4. Update group status and trigger completion/advancement if requested
     if (mark_completed) {
       await supabaseAdmin
         .from('tournament_groups')
         .update({ status: 'completed', updated_at: now })
         .eq('id', group_id);
-
-      // Trigger automatic advancement and push notifications
-      await handleCompletionAndAdvancement({
-        groupId: group_id,
-        groupName: group.group_name,
-        currentStage: group.stage as any,
-      });
     }
+
+    // Always trigger match results push notification, and handle auto-advancement if mark_completed
+    await handleCompletionAndAdvancement({
+      groupId: group_id,
+      groupName: group.group_name,
+      currentStage: group.stage as any,
+      markCompleted: Boolean(mark_completed),
+    });
 
     return jsonSuccess({
       success: true,
@@ -461,10 +462,12 @@ async function handleCompletionAndAdvancement({
   groupId,
   groupName,
   currentStage,
+  markCompleted = false,
 }: {
   groupId: string;
   groupName: string;
   currentStage: any;
+  markCompleted?: boolean;
 }) {
   try {
     const tournament = currentStage?.tournament;
@@ -502,10 +505,13 @@ async function handleCompletionAndAdvancement({
 
     // Send Notification 1: Results for this stage have been updated!
     if (allGroupUserIds.size > 0) {
+      const resultsTitle = '🏆 Match Results Published!';
+      const resultsMsg = `Results for ${tournamentName} (${stageName} - ${groupName}) have been updated! Check your standings now.`;
+
       await sendOneSignalPush({
         targetUserIds: Array.from(allGroupUserIds),
-        title: '🏆 Match Results Published!',
-        message: `Results for ${tournamentName} (${stageName} - ${groupName}) have been updated! Check your standings now.`,
+        title: resultsTitle,
+        message: resultsMsg,
         data: {
           screen: 'tournament_detail',
           type: 'tournament_results_updated',
@@ -514,10 +520,40 @@ async function handleCompletionAndAdvancement({
           group_id: groupId,
         },
       });
+
+      // Insert in-app notifications
+      const inAppRows = Array.from(allGroupUserIds).map((uid) => ({
+        user_id: uid,
+        type: 'tournament_results_updated',
+        title: resultsTitle,
+        message: resultsMsg,
+        data: {
+          screen: 'tournament_detail',
+          type: 'tournament_results_updated',
+          tournament_id: tournamentId,
+          stage_id: currentStage?.id,
+          group_id: groupId,
+          tournament_name: tournamentName,
+          group_name: groupName,
+          stage_name: stageName,
+        },
+        onclick: {
+          screen: 'tournament_detail',
+          tournament_id: tournamentId,
+        },
+        is_read: false,
+        created_at: new Date().toISOString(),
+      }));
+
+      try {
+        await supabaseAdmin.from('user_notifications').insert(inAppRows);
+      } catch (e) {
+        console.error('[Insert Results user_notifications Error]:', e);
+      }
     }
 
-    // 2. Automatic Advancement if qualification_count is not null and > 0
-    if (typeof qualCount === 'number' && qualCount > 0) {
+    // 2. Automatic Advancement if marked completed and qualification_count is not null and > 0
+    if (markCompleted && typeof qualCount === 'number' && qualCount > 0) {
       // Query final group results for accurate ranking & points
       const { data: savedGroupResults } = await supabaseAdmin
         .from('tournament_group_results')
