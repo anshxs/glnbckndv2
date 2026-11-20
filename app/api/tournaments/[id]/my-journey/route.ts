@@ -151,16 +151,22 @@ export async function GET(req: NextRequest, context: RouteContext) {
           if (!allGroupResultsMap[gr.group_id]) {
             allGroupResultsMap[gr.group_id] = [];
           }
+          const placementPts = Number(gr.placement_points || 0);
+          const killsPts = Number(gr.kills || 0);
+          const bonusPts = Number(gr.bonus_points || 0);
+          const penaltyPts = Number(gr.penalty_points || 0);
+          const totalPts = placementPts + killsPts + bonusPts - penaltyPts;
+
           allGroupResultsMap[gr.group_id].push({
             id: gr.id,
             entry_id: gr.entry_id,
             team_name: (gr.entry as any)?.entry_name || 'Team',
             rank: gr.rank,
             kills: gr.kills,
-            placement_points: Number(gr.placement_points || 0),
-            bonus_points: Number(gr.bonus_points || 0),
-            penalty_points: Number(gr.penalty_points || 0),
-            total_points: Number(gr.total_points || 0),
+            placement_points: placementPts,
+            bonus_points: bonusPts,
+            penalty_points: penaltyPts,
+            total_points: totalPts,
             verified: gr.verified,
             is_advanced: false,
             is_my_entry: gr.entry_id === entry.id,
@@ -222,10 +228,14 @@ export async function GET(req: NextRequest, context: RouteContext) {
           ? {
               rank: result.rank,
               kills: result.kills,
-              placement_points: Number(result.placement_points),
-              bonus_points: Number(result.bonus_points),
-              penalty_points: Number(result.penalty_points),
-              total_points: Number(result.total_points),
+              placement_points: Number(result.placement_points || 0),
+              bonus_points: Number(result.bonus_points || 0),
+              penalty_points: Number(result.penalty_points || 0),
+              total_points:
+                Number(result.placement_points || 0) +
+                Number(result.kills || 0) +
+                Number(result.bonus_points || 0) -
+                Number(result.penalty_points || 0),
               verified: result.verified,
               is_qualifying: isQualified,
             }

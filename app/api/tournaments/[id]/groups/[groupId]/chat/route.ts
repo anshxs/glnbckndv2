@@ -161,11 +161,6 @@ export async function GET(req: NextRequest, context: RouteContext) {
 
     const hostUserIds = new Set<string>();
     if (hostUserId) hostUserIds.add(hostUserId);
-    for (const m of members || []) {
-      if (m.role === 'host' && m.user_id) {
-        hostUserIds.add(m.user_id);
-      }
-    }
 
     return jsonSuccess({
       chat: {

@@ -109,10 +109,23 @@ export async function GET(req: NextRequest, context: RouteContext) {
     }
 
     const qualCount = stage?.qualification_count || 0;
-    const formattedResults = (results || []).map((r) => ({
-      ...r,
-      is_qualifying: qualCount > 0 ? r.rank <= qualCount : false,
-    }));
+    const formattedResults = (results || []).map((r) => {
+      const placementPoints = Number(r.placement_points) || 0;
+      const kills = Number(r.kills) || 0;
+      const bonusPoints = Number(r.bonus_points) || 0;
+      const penaltyPoints = Number(r.penalty_points) || 0;
+      const totalPoints = placementPoints + kills + bonusPoints - penaltyPoints;
+
+      return {
+        ...r,
+        placement_points: placementPoints,
+        kills: kills,
+        bonus_points: bonusPoints,
+        penalty_points: penaltyPoints,
+        total_points: totalPoints,
+        is_qualifying: qualCount > 0 ? r.rank <= qualCount : false,
+      };
+    });
 
     return jsonSuccess({
       group: {

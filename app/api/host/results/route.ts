@@ -286,7 +286,23 @@ export async function POST(req: NextRequest) {
     // 2. Verify group assignment
     const { data: group, error: groupError } = await supabaseAdmin
       .from('tournament_groups')
-      .select('id, host_id')
+      .select(`
+        id,
+        group_name,
+        group_number,
+        host_id,
+        stage_id,
+        stage:tournament_stages(
+          id,
+          tournament_id,
+          stage_number,
+          stage_name,
+          qualification_count,
+          group_size,
+          groups_count,
+          tournament:tournaments(id, tournament_name)
+        )
+      `)
       .eq('id', group_id)
       .maybeSingle();
 
