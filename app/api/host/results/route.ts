@@ -54,7 +54,7 @@ export async function GET(req: NextRequest) {
     // 2. Verify group assignment
     const { data: group, error: groupError } = await supabaseAdmin
       .from('tournament_groups')
-      .select('id, group_name, group_number, host_id, status, scheduled_at')
+      .select('id, stage_id, group_name, group_number, host_id, status, scheduled_at, stage:tournament_stages(tournament_id)')
       .eq('id', groupId)
       .maybeSingle();
 
@@ -65,6 +65,8 @@ export async function GET(req: NextRequest) {
     if (group.host_id !== host.id) {
       return jsonForbidden('You are not assigned as the host of this match group');
     }
+
+    const tournamentId = (group.stage as any)?.tournament_id;
 
     // 3. Fetch entries assigned to this group
     const { data: groupEntries, error: geError } = await supabaseAdmin
@@ -99,6 +101,7 @@ export async function GET(req: NextRequest) {
         bonus_points,
         penalty_points,
         total_points,
+        result_data,
         submitted_by,
         verified,
         host_remarks,
@@ -112,17 +115,122 @@ export async function GET(req: NextRequest) {
       console.error('[Host GET Results - Results Error]:', resError);
     }
 
-    // Map entries with easy name access
+    // 5. Fetch team members / rosters for each entry
+    const entryIds = (groupEntries || []).map((ge: any) => ge.entry_id).filter(Boolean);
+    const captainIds = (groupEntries || [])
+      .map((ge: any) => (ge.entry as any)?.captain_id)
+      .filter(Boolean);
+
+    let entryMembers: any[] = [];
+    if (entryIds.length > 0) {
+      const { data: members } = await supabaseAdmin
+        .from('tournament_entry_members')
+        .select('id, entry_id, user_id, role')
+        .in('entry_id', entryIds);
+      entryMembers = members || [];
+    }
+
+    let participantTeamMembers: any[] = [];
+    if (tournamentId && captainIds.length > 0) {
+      const { data: participants } = await supabaseAdmin
+        .from('tournament_participants')
+        .select('participant_id, team_members')
+        .eq('tournament_id', tournamentId)
+        .in('participant_id', captainIds);
+      participantTeamMembers = participants || [];
+    }
+
+    // Collect all unique user IDs to fetch profiles
+    const allUserIds = new Set<string>();
+    captainIds.forEach((id: string) => allUserIds.add(id));
+    entryMembers.forEach((m: any) => {
+      if (m.user_id) allUserIds.add(m.user_id);
+    });
+    participantTeamMembers.forEach((p: any) => {
+      if (Array.isArray(p.team_members)) {
+        p.team_members.forEach((tm: any) => {
+          if (tm?.user_id) allUserIds.add(tm.user_id);
+        });
+      }
+    });
+
+    const profilesMap = new Map<string, any>();
+    if (allUserIds.size > 0) {
+      const { data: profiles } = await supabaseAdmin
+        .from('sensitive_userdata')
+        .select('id, name, username, avatarurl, ffname, ffuid')
+        .in('id', Array.from(allUserIds));
+
+      (profiles || []).forEach((p: any) => profilesMap.set(p.id, p));
+    }
+
+    // Map entries with easy name access and full player rosters
     const entriesList = (groupEntries || []).map((ge: any) => {
       const entryObj = ge.entry as any;
+      const entryId = ge.entry_id;
+      const captainId = entryObj?.captain_id;
+
+      const membersList: any[] = [];
+      const seenUserIds = new Set<string>();
+
+      // Add captain first
+      if (captainId) {
+        seenUserIds.add(captainId);
+        const p = profilesMap.get(captainId);
+        membersList.push({
+          user_id: captainId,
+          name: p?.name || p?.username || p?.ffname || 'Captain',
+          username: p?.username || '',
+          ffname: p?.ffname || '',
+          role: 'captain',
+          is_captain: true,
+        });
+      }
+
+      // Add roster members
+      for (const m of entryMembers) {
+        if (m.entry_id === entryId && m.user_id && !seenUserIds.has(m.user_id)) {
+          seenUserIds.add(m.user_id);
+          const p = profilesMap.get(m.user_id);
+          membersList.push({
+            user_id: m.user_id,
+            name: p?.name || p?.username || p?.ffname || 'Player',
+            username: p?.username || '',
+            ffname: p?.ffname || '',
+            role: m.role || 'player',
+            is_captain: false,
+          });
+        }
+      }
+
+      // Add participant submitted team members if any
+      const part = participantTeamMembers.find((pt: any) => pt.participant_id === captainId);
+      if (part && Array.isArray(part.team_members)) {
+        for (const tm of part.team_members) {
+          if (tm?.user_id && !seenUserIds.has(tm.user_id)) {
+            seenUserIds.add(tm.user_id);
+            const p = profilesMap.get(tm.user_id);
+            membersList.push({
+              user_id: tm.user_id,
+              name: p?.name || p?.username || tm.ffname || tm.name || 'Player',
+              username: p?.username || '',
+              ffname: p?.ffname || tm.ffname || '',
+              role: tm.role || 'player',
+              is_captain: false,
+            });
+          }
+        }
+      }
+
       return {
         id: ge.id,
         group_id: ge.group_id,
         entry_id: ge.entry_id,
         slot_number: ge.slot_number ?? 0,
         team_name: entryObj?.entry_name || `Slot ${ge.slot_number ?? 1}`,
-        captain_id: entryObj?.captain_id || null,
+        captain_id: captainId || null,
         seed: ge.seed ?? entryObj?.seed ?? null,
+        members: membersList,
       };
     });
 
@@ -205,6 +313,12 @@ export async function POST(req: NextRequest) {
       const penaltyPts = Number(r.penalty_points) || 0;
       const remarks = r.host_remarks ? String(r.host_remarks).trim() : null;
 
+      const playerStats = Array.isArray(r.player_stats)
+        ? r.player_stats
+        : (r.result_data?.player_stats || null);
+
+      const resultData = r.result_data || (playerStats ? { player_stats: playerStats } : {});
+
       // Note: total_points is generated in postgres, omit from insert/update
       const payload: Record<string, any> = {
         group_id,
@@ -214,6 +328,7 @@ export async function POST(req: NextRequest) {
         placement_points: placementPts,
         bonus_points: bonusPts,
         penalty_points: penaltyPts,
+        result_data: resultData,
         submitted_by: authUser.id,
         host_remarks: remarks,
         updated_at: now,
