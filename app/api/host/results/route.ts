@@ -380,11 +380,76 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 4. Update group status and trigger completion/advancement if requested
+    // 4. Update group status and credit host reward gems if marked completed
+    let gemsEarned = 0;
     if (mark_completed) {
+      const stageObj = group.stage as any;
+      const tourneyObj = stageObj?.tournament as any;
+
+      const rewardAmount =
+        typeof stageObj?.host_reward_gems === 'number' && stageObj.host_reward_gems > 0
+          ? stageObj.host_reward_gems
+          : typeof tourneyObj?.host_reward_gems === 'number' && tourneyObj.host_reward_gems > 0
+          ? tourneyObj.host_reward_gems
+          : 50;
+
+      // Check if host reward was already credited
+      const { data: grpRec } = await supabaseAdmin
+        .from('tournament_groups')
+        .select('host_reward_credited')
+        .eq('id', group_id)
+        .maybeSingle();
+
+      if (!grpRec?.host_reward_credited) {
+        // Credit to host's wallet
+        const { data: currentWallet } = await supabaseAdmin
+          .from('wallets')
+          .select('balance')
+          .eq('user_id', authUser.id)
+          .maybeSingle();
+
+        const currentBal = Number(currentWallet?.balance) || 0;
+        const newBal = currentBal + rewardAmount;
+
+        if (currentWallet) {
+          await supabaseAdmin
+            .from('wallets')
+            .update({ balance: newBal, updated_at: now })
+            .eq('user_id', authUser.id);
+        } else {
+          await supabaseAdmin
+            .from('wallets')
+            .insert({
+              user_id: authUser.id,
+              balance: newBal,
+              created_at: now,
+              updated_at: now,
+            });
+        }
+
+        // Record transaction
+        await supabaseAdmin
+          .from('transactions')
+          .insert({
+            user_id: authUser.id,
+            amount: rewardAmount,
+            transaction_type: 'host_reward',
+            description: `Hosting reward for ${tourneyObj?.tournament_name || 'Tournament'} (${group.group_name})`,
+            status: 'completed',
+            created_at: now,
+          });
+
+        gemsEarned = rewardAmount;
+      }
+
       await supabaseAdmin
         .from('tournament_groups')
-        .update({ status: 'completed', updated_at: now })
+        .update({
+          status: 'completed',
+          host_reward_gems: rewardAmount,
+          host_reward_credited: true,
+          updated_at: now,
+        })
         .eq('id', group_id);
     }
 
@@ -398,7 +463,10 @@ export async function POST(req: NextRequest) {
 
     return jsonSuccess({
       success: true,
-      message: 'Match results submitted successfully.',
+      gems_earned: gemsEarned,
+      message: gemsEarned > 0
+        ? `Match results submitted! You earned ${gemsEarned} gems for hosting.`
+        : 'Match results submitted successfully.',
     });
   } catch (err: any) {
     console.error('[Host POST Results Exception]:', err);

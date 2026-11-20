@@ -33,11 +33,12 @@ export async function GET(req: NextRequest) {
       return jsonForbidden('You are not registered as an active tournament host');
     }
 
-    // 2. Fetch all groups assigned to this host
+    // 2. Fetch all active/pending groups assigned to this host (hide completed)
     const { data: groups, error: groupsError } = await supabaseAdmin
       .from('tournament_groups')
       .select('*')
       .eq('host_id', host.id)
+      .neq('status', 'completed')
       .order('scheduled_at', { ascending: true });
 
     if (groupsError) {
