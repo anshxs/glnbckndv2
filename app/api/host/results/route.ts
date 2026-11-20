@@ -386,6 +386,13 @@ export async function POST(req: NextRequest) {
         .from('tournament_groups')
         .update({ status: 'completed', updated_at: now })
         .eq('id', group_id);
+
+      // Trigger automatic advancement and push notifications
+      await handleCompletionAndAdvancement({
+        groupId: group_id,
+        groupName: group.group_name,
+        currentStage: group.stage as any,
+      });
     }
 
     return jsonSuccess({
@@ -395,5 +402,302 @@ export async function POST(req: NextRequest) {
   } catch (err: any) {
     console.error('[Host POST Results Exception]:', err);
     return jsonError('Internal server error submitting results', 500, err?.message);
+  }
+}
+
+/**
+ * Sends a high-priority OneSignal heads-up push notification
+ */
+async function sendOneSignalPush({
+  targetUserIds,
+  title,
+  message,
+  data,
+}: {
+  targetUserIds: string[];
+  title: string;
+  message: string;
+  data: Record<string, any>;
+}) {
+  const onesignalAppId = process.env.ONESIGNAL_APP_ID || 'c7ea5ec3-5002-4bb3-ae91-6f7a0786dadb';
+  const onesignalApiKey =
+    process.env.ONESIGNAL_REST_API_KEY ||
+    'os_v2_app_y7vf5q2qajf3hlurn55apbw23nfdfdhwb3eeikvyzhuxadqspwu6mavx4hm3x5wvht4zbz4odqennn327pfr7j3ngdhqe7ynuege3ay';
+
+  if (!onesignalAppId || !onesignalApiKey || targetUserIds.length === 0) return;
+
+  try {
+    await fetch('https://onesignal.com/api/v1/notifications', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Basic ${onesignalApiKey}`,
+      },
+      body: JSON.stringify({
+        app_id: onesignalAppId,
+        include_aliases: {
+          external_id: targetUserIds,
+        },
+        target_channel: 'push',
+        headings: { en: title },
+        contents: { en: message },
+        priority: 10,
+        existing_android_channel_id: 'chat_messages_v3',
+        android_channel_id: 'chat_messages_v3',
+        android_accent_color: 'FF84EA00',
+        android_sound: 'default',
+        data,
+      }),
+    });
+  } catch (err) {
+    console.error('[OneSignal Results Push Error]:', err);
+  }
+}
+
+/**
+ * Handles stage completion notifications and auto-advancement for qualifying teams
+ */
+async function handleCompletionAndAdvancement({
+  groupId,
+  groupName,
+  currentStage,
+}: {
+  groupId: string;
+  groupName: string;
+  currentStage: any;
+}) {
+  try {
+    const tournament = currentStage?.tournament;
+    const tournamentId = currentStage?.tournament_id;
+    const tournamentName = tournament?.tournament_name || 'Tournament';
+    const stageName = currentStage?.stage_name || 'Stage';
+    const qualCount = currentStage?.qualification_count;
+
+    // 1. Fetch all entries & participants in this group
+    const { data: groupEntries } = await supabaseAdmin
+      .from('tournament_group_entries')
+      .select('entry_id')
+      .eq('group_id', groupId);
+
+    const entryIds = (groupEntries || []).map((ge: any) => ge.entry_id).filter(Boolean);
+    if (entryIds.length === 0) return;
+
+    const { data: entries } = await supabaseAdmin
+      .from('tournament_entries')
+      .select('id, entry_name, captain_id')
+      .in('id', entryIds);
+
+    const { data: members } = await supabaseAdmin
+      .from('tournament_entry_members')
+      .select('user_id, entry_id')
+      .in('entry_id', entryIds);
+
+    const allGroupUserIds = new Set<string>();
+    (entries || []).forEach((e: any) => {
+      if (e.captain_id) allGroupUserIds.add(e.captain_id);
+    });
+    (members || []).forEach((m: any) => {
+      if (m.user_id) allGroupUserIds.add(m.user_id);
+    });
+
+    // Send Notification 1: Results for this stage have been updated!
+    if (allGroupUserIds.size > 0) {
+      await sendOneSignalPush({
+        targetUserIds: Array.from(allGroupUserIds),
+        title: '🏆 Match Results Published!',
+        message: `Results for ${tournamentName} (${stageName} - ${groupName}) have been updated! Check your standings now.`,
+        data: {
+          screen: 'tournament_detail',
+          type: 'tournament_results_updated',
+          tournament_id: tournamentId,
+          stage_id: currentStage?.id,
+          group_id: groupId,
+        },
+      });
+    }
+
+    // 2. Automatic Advancement if qualification_count is not null and > 0
+    if (typeof qualCount === 'number' && qualCount > 0) {
+      // Query final group results for accurate ranking & points
+      const { data: savedGroupResults } = await supabaseAdmin
+        .from('tournament_group_results')
+        .select('id, entry_id, rank, kills, placement_points, bonus_points, penalty_points, total_points')
+        .eq('group_id', groupId)
+        .order('rank', { ascending: true });
+
+      // Sort by rank ascending
+      const sorted = (savedGroupResults || []).sort((a: any, b: any) => {
+        if (a.rank !== b.rank) return a.rank - b.rank;
+        const aTot = Number(a.placement_points || 0) + Number(a.kills || 0);
+        const bTot = Number(b.placement_points || 0) + Number(b.kills || 0);
+        return bTot - aTot;
+      });
+
+      const qualifying = sorted.slice(0, qualCount);
+
+      // Find next stage
+      const { data: nextStage } = await supabaseAdmin
+        .from('tournament_stages')
+        .select('id, stage_number, stage_name, group_size, groups_count')
+        .eq('tournament_id', tournamentId)
+        .eq('stage_number', (currentStage.stage_number || 1) + 1)
+        .maybeSingle();
+
+      if (nextStage && qualifying.length > 0) {
+        // Fetch or initialize groups for next stage
+        let { data: nextGroups } = await supabaseAdmin
+          .from('tournament_groups')
+          .select('id, group_name, group_number')
+          .eq('stage_id', nextStage.id)
+          .order('group_number', { ascending: true });
+
+        if (!nextGroups || nextGroups.length === 0) {
+          const { data: createdGroup } = await supabaseAdmin
+            .from('tournament_groups')
+            .insert({
+              stage_id: nextStage.id,
+              group_number: 1,
+              group_name: 'Group 1',
+              status: 'open',
+            })
+            .select('id, group_name, group_number')
+            .single();
+
+          if (createdGroup) nextGroups = [createdGroup];
+        }
+
+        if (nextGroups && nextGroups.length > 0) {
+          for (const q of qualifying) {
+            const entryId = q.entry_id;
+
+            // Check if already advanced
+            const { data: existingAdv } = await supabaseAdmin
+              .from('tournament_advancements')
+              .select('id')
+              .eq('tournament_id', tournamentId)
+              .eq('entry_id', entryId)
+              .eq('to_stage_id', nextStage.id)
+              .maybeSingle();
+
+            if (existingAdv) continue;
+
+            // Pick target group (one with fewest entries)
+            const { data: currentTargetEntries } = await supabaseAdmin
+              .from('tournament_group_entries')
+              .select('group_id, slot_number')
+              .in('group_id', nextGroups.map((g: any) => g.id));
+
+            const groupCounts = new Map<string, number>();
+            nextGroups.forEach((g: any) => groupCounts.set(g.id, 0));
+            (currentTargetEntries || []).forEach((te: any) => {
+              groupCounts.set(te.group_id, (groupCounts.get(te.group_id) || 0) + 1);
+            });
+
+            let targetGroup = nextGroups[0];
+            let minCount = Infinity;
+            for (const g of nextGroups) {
+              const count = groupCounts.get(g.id) || 0;
+              if (count < minCount) {
+                minCount = count;
+                targetGroup = g;
+              }
+            }
+
+            // Find lowest available slot
+            const targetGroupSlots = new Set(
+              (currentTargetEntries || [])
+                .filter((te: any) => te.group_id === targetGroup.id)
+                .map((te: any) => te.slot_number)
+            );
+            let nextSlot = 1;
+            while (targetGroupSlots.has(nextSlot)) nextSlot++;
+
+            // 1. Insert into tournament_group_entries
+            await supabaseAdmin.from('tournament_group_entries').insert({
+              group_id: targetGroup.id,
+              entry_id: entryId,
+              slot_number: nextSlot,
+              status: 'assigned',
+              assignment_source: 'qualification',
+            });
+
+            // 2. Insert into tournament_advancements
+            const totalPts = Number(q.placement_points || 0) + Number(q.kills || 0);
+            await supabaseAdmin.from('tournament_advancements').insert({
+              tournament_id: tournamentId,
+              from_stage_id: currentStage.id,
+              from_group_id: groupId,
+              entry_id: entryId,
+              to_stage_id: nextStage.id,
+              to_group_id: targetGroup.id,
+              advancement_type: 'qualification',
+              source_rank: q.rank,
+              source_points: totalPts,
+              status: 'assigned',
+            });
+
+            // 3. Ensure next stage group chat enrollment
+            let { data: nextChat } = await supabaseAdmin
+              .from('tournament_group_chats')
+              .select('id')
+              .eq('group_id', targetGroup.id)
+              .maybeSingle();
+
+            if (!nextChat) {
+              const { data: newChat } = await supabaseAdmin
+                .from('tournament_group_chats')
+                .insert({
+                  group_id: targetGroup.id,
+                  chat_name: `${nextStage.stage_name} - ${targetGroup.group_name}`,
+                  status: 'active',
+                })
+                .select('id')
+                .maybeSingle();
+              nextChat = newChat;
+            }
+
+            // Get entry details & members for notification and chat
+            const entryObj = (entries || []).find((e: any) => e.id === entryId);
+            const teamMembers = (members || []).filter((m: any) => m.entry_id === entryId);
+
+            const teamUserIds = new Set<string>();
+            if (entryObj?.captain_id) teamUserIds.add(entryObj.captain_id);
+            teamMembers.forEach((m: any) => {
+              if (m.user_id) teamUserIds.add(m.user_id);
+            });
+
+            if (nextChat && teamUserIds.size > 0) {
+              const chatMembers = Array.from(teamUserIds).map((uid) => ({
+                chat_id: nextChat!.id,
+                user_id: uid,
+                role: uid === entryObj?.captain_id ? 'captain' : 'participant',
+              }));
+              await supabaseAdmin
+                .from('tournament_group_chat_members')
+                .upsert(chatMembers, { onConflict: 'chat_id,user_id' });
+            }
+
+            // Send Notification 2: Team has been advanced to next stage!
+            const teamName = entryObj?.entry_name || 'Your Team';
+            if (teamUserIds.size > 0) {
+              await sendOneSignalPush({
+                targetUserIds: Array.from(teamUserIds),
+                title: '🎉 Team Qualified & Advanced!',
+                message: `Congratulations! Your team "${teamName}" has been advanced to ${nextStage.stage_name}!`,
+                data: {
+                  screen: 'tournament_detail',
+                  type: 'team_advanced',
+                  tournament_id: tournamentId,
+                  stage_id: nextStage.id,
+                  group_id: targetGroup.id,
+                },
+              });
+            }
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.error('[handleCompletionAndAdvancement Error]:', err);
   }
 }
