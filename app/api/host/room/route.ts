@@ -92,9 +92,101 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const cleanRoomId = String(room_id || '').trim();
+    const cleanPass = String(room_password || '').trim();
+    if (cleanRoomId) {
+      dispatchRoomPushNotifications(group_id, cleanRoomId, cleanPass).catch(() => {});
+    }
+
     return jsonSuccess({ success: true, message: 'Room credentials updated successfully' });
   } catch (err: any) {
     console.error('[Host Room Exception]:', err);
     return jsonError(err?.message || 'Internal server error', 500);
+  }
+}
+
+async function dispatchRoomPushNotifications(groupId: string, roomId: string, roomPassword?: string) {
+  try {
+    const onesignalAppId = process.env.ONESIGNAL_APP_ID || 'c7ea5ec3-5002-4bb3-ae91-6f7a0786dadb';
+    const onesignalApiKey = process.env.ONESIGNAL_REST_API_KEY || 'os_v2_app_y7vf5q2qajf3hlurn55apbw23nfdfdhwb3eeikvyzhuxadqspwu6mavx4hm3x5wvht4zbz4odqennn327pfr7j3ngdhqe7ynuege3ay';
+
+    if (!onesignalAppId || !onesignalApiKey || !roomId) return;
+
+    // Fetch tournament details
+    const { data: group } = await supabaseAdmin
+      .from('tournament_groups')
+      .select('group_name, stage:tournament_stages(tournament:tournaments(id, tournament_name))')
+      .eq('id', groupId)
+      .maybeSingle();
+
+    const groupName = group?.group_name || 'Group';
+    const stage = group?.stage as any;
+    const tournament = stage?.tournament as any;
+    const tournamentName = tournament?.tournament_name || 'Tournament';
+    const tournamentId = tournament?.id || '';
+
+    // Fetch all entries in group
+    const { data: groupEntries } = await supabaseAdmin
+      .from('tournament_group_entries')
+      .select('entry_id')
+      .eq('group_id', groupId);
+
+    const entryIds = (groupEntries || []).map((e: any) => e.entry_id).filter(Boolean);
+    if (entryIds.length === 0) return;
+
+    // Fetch captains
+    const { data: entries } = await supabaseAdmin
+      .from('tournament_entries')
+      .select('captain_id')
+      .in('id', entryIds);
+
+    // Fetch roster members
+    const { data: members } = await supabaseAdmin
+      .from('tournament_entry_members')
+      .select('user_id')
+      .in('entry_id', entryIds);
+
+    const userIds = new Set<string>();
+    for (const e of entries || []) {
+      if (e.captain_id) userIds.add(e.captain_id);
+    }
+    for (const m of members || []) {
+      if (m.user_id) userIds.add(m.user_id);
+    }
+
+    const targetUserIds = Array.from(userIds);
+    if (targetUserIds.length === 0) return;
+
+    const title = '🎮 Tournament Room Ready!';
+    const message = `${tournamentName} (${groupName}) - Room ID: ${roomId} | Pass: ${roomPassword || ''}`;
+
+    // OneSignal REST API call
+    await fetch('https://onesignal.com/api/v1/notifications', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Basic ${onesignalApiKey}`,
+      },
+      body: JSON.stringify({
+        app_id: onesignalAppId,
+        include_aliases: {
+          external_id: targetUserIds,
+        },
+        target_channel: 'push',
+        headings: { en: title },
+        contents: { en: message },
+        priority: 10,
+        data: {
+          screen: 'tournament_detail',
+          type: 'tournament_room_ready',
+          tournament_id: tournamentId,
+          group_id: groupId,
+          room_id: roomId,
+          room_password: roomPassword,
+        },
+      }),
+    }).catch(err => console.error('[OneSignal REST error]:', err));
+  } catch (e) {
+    console.error('[dispatchRoomPushNotifications exception]:', e);
   }
 }

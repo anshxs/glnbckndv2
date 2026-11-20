@@ -34,6 +34,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
         id,
         group_name,
         group_number,
+        host_id,
         stage:tournament_stages(tournament_id, stage_name)
       `)
       .eq('id', groupId)
@@ -46,6 +47,20 @@ export async function GET(req: NextRequest, context: RouteContext) {
     if ((group.stage as any)?.tournament_id !== id) {
       return jsonError('Group does not belong to this tournament', 400);
     }
+
+    // Determine host user ID for this match group
+    let hostUserId: string | null = null;
+    if (group.host_id) {
+      const { data: hostRec } = await supabaseAdmin
+        .from('tournament_hosts')
+        .select('user_id')
+        .eq('id', group.host_id)
+        .maybeSingle();
+      if (hostRec?.user_id) {
+        hostUserId = hostRec.user_id;
+      }
+    }
+    const isUserHost = hostUserId !== null && authUser.id === hostUserId;
 
     // 2. Fetch or initialize tournament_group_chats row
     let { data: chat } = await supabaseAdmin
@@ -84,12 +99,18 @@ export async function GET(req: NextRequest, context: RouteContext) {
       .eq('user_id', authUser.id)
       .maybeSingle();
 
+    const expectedRole = isUserHost ? 'host' : 'participant';
     if (!existingMember) {
       await supabaseAdmin.from('tournament_group_chat_members').insert({
         chat_id: chat.id,
         user_id: authUser.id,
-        role: 'participant',
+        role: expectedRole,
       });
+    } else if (isUserHost && existingMember.role !== 'host') {
+      await supabaseAdmin
+        .from('tournament_group_chat_members')
+        .update({ role: 'host' })
+        .eq('id', existingMember.id);
     }
 
     // 4. Fetch all members
@@ -138,6 +159,14 @@ export async function GET(req: NextRequest, context: RouteContext) {
       }
     }
 
+    const hostUserIds = new Set<string>();
+    if (hostUserId) hostUserIds.add(hostUserId);
+    for (const m of members || []) {
+      if (m.role === 'host' && m.user_id) {
+        hostUserIds.add(m.user_id);
+      }
+    }
+
     return jsonSuccess({
       chat: {
         id: chat.id,
@@ -161,6 +190,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
       total_members: (members || []).length,
       messages: (messages || []).map((msg: any) => {
         const prof = profilesMap.get(msg.user_id);
+        const msgIsHost = hostUserIds.has(msg.user_id);
         return {
           id: msg.id,
           chat_id: msg.chat_id,
@@ -172,6 +202,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
           username: prof?.username || '',
           avatar_url: prof?.avatarurl || null,
           is_mine: msg.user_id === authUser.id,
+          is_host: msgIsHost,
         };
       }),
     });
@@ -224,6 +255,57 @@ export async function POST(req: NextRequest, context: RouteContext) {
     }
 
     // 2. Insert message
+    // Check if authUser is assigned host of this group
+    const { data: grpData } = await supabaseAdmin
+      .from('tournament_groups')
+      .select('host_id')
+      .eq('id', groupId)
+      .maybeSingle();
+
+    let isHostSender = false;
+    if (grpData?.host_id) {
+      const { data: hostRec } = await supabaseAdmin
+        .from('tournament_hosts')
+        .select('user_id')
+        .eq('id', grpData.host_id)
+        .maybeSingle();
+      if (hostRec?.user_id === authUser.id) {
+        isHostSender = true;
+      }
+    }
+    if (!isHostSender) {
+      const { data: hostSelf } = await supabaseAdmin
+        .from('tournament_hosts')
+        .select('id')
+        .eq('user_id', authUser.id)
+        .eq('is_active', true)
+        .maybeSingle();
+      if (hostSelf) {
+        isHostSender = true;
+      }
+    }
+
+    // Ensure member enrolled with proper role
+    const { data: member } = await supabaseAdmin
+      .from('tournament_group_chat_members')
+      .select('id, role')
+      .eq('chat_id', chat.id)
+      .eq('user_id', authUser.id)
+      .maybeSingle();
+
+    if (!member) {
+      await supabaseAdmin.from('tournament_group_chat_members').insert({
+        chat_id: chat.id,
+        user_id: authUser.id,
+        role: isHostSender ? 'host' : 'participant',
+      });
+    } else if (isHostSender && member.role !== 'host') {
+      await supabaseAdmin
+        .from('tournament_group_chat_members')
+        .update({ role: 'host' })
+        .eq('id', member.id);
+    }
+
     const { data: newMsg, error: insertError } = await supabaseAdmin
       .from('tournament_group_chat_messages')
       .insert({
@@ -257,6 +339,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       username: userProfile?.username || '',
       avatar_url: userProfile?.avatarurl || null,
       is_mine: true,
+      is_host: isHostSender,
     };
 
     return jsonSuccess({ message: formatted });
