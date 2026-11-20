@@ -522,81 +522,8 @@ export async function POST(req: NextRequest, context: RouteContext) {
       const recipientList = Array.from(registeredUserIds);
       if (recipientList.length > 0) {
         const notifTitle = '🎉 Registration Confirmed!';
-        const groupInfo = assignedGroup
-          ? ` (${assignedGroup.group_name}${assignedSlot ? `, Slot ${assignedSlot}` : ''})`
-          : '';
-
-        // A. OneSignal Server-Side Push Notification
-        const onesignalAppId = process.env.ONESIGNAL_APP_ID || 'c7ea5ec3-5002-4bb3-ae91-6f7a0786dadb';
-        const onesignalApiKey =
-          process.env.ONESIGNAL_REST_API_KEY ||
-          'os_v2_app_y7vf5q2qajf3hlurn55apbw23nfdfdhwb3eeikvyzhuxadqspwu6mavx4hm3x5wvht4zbz4odqennn327pfr7j3ngdhqe7ynuege3ay';
-
-        if (onesignalAppId && onesignalApiKey) {
-          fetch('https://onesignal.com/api/v1/notifications', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Basic ${onesignalApiKey}`,
-            },
-            body: JSON.stringify({
-              app_id: onesignalAppId,
-              include_aliases: { external_id: recipientList },
-              include_external_user_ids: recipientList,
-              target_channel: 'push',
-              headings: { en: notifTitle },
-              contents: {
-                en: `You are officially registered for ${tournament.tournament_name}${groupInfo}! Tap to view match details.`,
-              },
-              priority: 10,
-              android_accent_color: 'FF84EA00',
-              android_sound: 'default',
-              data: {
-                screen: 'tournament_detail',
-                tab: 'room',
-                type: 'tournament_registration',
-                tournament_id: id,
-                group_id: assignedGroup?.id || null,
-                slot_number: assignedSlot,
-              },
-            }),
-          }).catch((err) => console.error('[Tournament Registration OneSignal Push Error]:', err));
-        }
-
-        // B. In-App Notifications (user_notifications table)
-        const notifRows = recipientList.map((uid) => ({
-          user_id: uid,
-          type: 'tournament_registration',
-          title: notifTitle,
-          message:
-            uid === authUser.id
-              ? `You are registered for ${tournament.tournament_name}${groupInfo}! Tap to view details and schedule.`
-              : `Your team "${entryName}" registered you for ${tournament.tournament_name}${groupInfo}! Tap to view details and schedule.`,
-          data: {
-            screen: 'tournament_detail',
-            tab: 'room',
-            type: 'tournament_registration',
-            tournament_id: id,
-            group_id: assignedGroup?.id || null,
-            slot_number: assignedSlot,
-            tournament_name: tournament.tournament_name,
-          },
-          onclick: {
-            screen: 'tournament_detail',
-            tournament_id: id,
-          },
-          payload: {
-            priority: 10,
-            android_accent_color: 'FF84EA00',
-            screen: 'tournament_detail',
-            tournament_id: id,
-          },
-          is_read: false,
-          sent: true,
-          created_at: new Date().toISOString(),
-        }));
-
-        await supabaseAdmin.from('user_notifications').insert(notifRows);
+        // Note: Registration notifications are dispatched automatically
+        // by database trigger `trg_notify_tournament_registration_entry` on `tournament_entries`.
       }
     } catch (notifErr) {
       console.error('[Registration Notifications Dispatch Error]:', notifErr);

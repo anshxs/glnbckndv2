@@ -482,62 +482,6 @@ export async function POST(req: NextRequest) {
 }
 
 /**
- * Sends a high-priority OneSignal heads-up push notification
- */
-async function sendOneSignalPush({
-  targetUserIds,
-  title,
-  message,
-  data,
-}: {
-  targetUserIds: string[];
-  title: string;
-  message: string;
-  data: Record<string, any>;
-}) {
-  const onesignalAppId = process.env.ONESIGNAL_APP_ID || 'c7ea5ec3-5002-4bb3-ae91-6f7a0786dadb';
-  const onesignalApiKey =
-    process.env.ONESIGNAL_REST_KEY ||
-    process.env.ONESIGNAL_REST_API_KEY ||
-    'os_v2_app_y7vf5q2qajf3hlurn55apbw23nfdfdhwb3eeikvyzhuxadqspwu6mavx4hm3x5wvht4zbz4odqennn327pfr7j3ngdhqe7ynuege3ay';
-
-  const cleanUserIds = Array.from(new Set((targetUserIds || []).filter(Boolean)));
-  if (!onesignalAppId || !onesignalApiKey || cleanUserIds.length === 0) return;
-
-  try {
-    const res = await fetch('https://onesignal.com/api/v1/notifications', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Basic ${onesignalApiKey}`,
-      },
-      body: JSON.stringify({
-        app_id: onesignalAppId,
-        include_aliases: {
-          external_id: cleanUserIds,
-        },
-        include_external_user_ids: cleanUserIds,
-        target_channel: 'push',
-        headings: { en: title },
-        contents: { en: message },
-        priority: 10,
-        android_accent_color: 'FF84EA00',
-        android_sound: 'default',
-        data,
-      }),
-    });
-    const result = await res.json().catch(() => null);
-    if (!res.ok || result?.errors) {
-      console.warn('[OneSignal Results Push Warning]:', res.status, result);
-    } else {
-      console.log('✅ [OneSignal Results Push Success]:', result?.id, `recipients: ${result?.recipients}`);
-    }
-  } catch (err) {
-    console.error('[OneSignal Results Push Error]:', err);
-  }
-}
-
-/**
  * Handles stage completion notifications and auto-advancement for qualifying teams
  */
 async function handleCompletionAndAdvancement({
@@ -585,55 +529,9 @@ async function handleCompletionAndAdvancement({
       if (m.user_id) allGroupUserIds.add(m.user_id);
     });
 
-    // Send Notification 1: Results for this stage have been updated!
-    if (allGroupUserIds.size > 0) {
-      const resultsTitle = '🏆 Match Results Published!';
-      const resultsMsg = `Results for ${tournamentName} (${stageName} - ${groupName}) have been updated! Check your standings now.`;
-
-      await sendOneSignalPush({
-        targetUserIds: Array.from(allGroupUserIds),
-        title: resultsTitle,
-        message: resultsMsg,
-        data: {
-          screen: 'tournament_detail',
-          type: 'tournament_results_updated',
-          tournament_id: tournamentId,
-          stage_id: currentStage?.id,
-          group_id: groupId,
-        },
-      });
-
-      // Insert in-app notifications
-      const inAppRows = Array.from(allGroupUserIds).map((uid) => ({
-        user_id: uid,
-        type: 'tournament_results_updated',
-        title: resultsTitle,
-        message: resultsMsg,
-        data: {
-          screen: 'tournament_detail',
-          type: 'tournament_results_updated',
-          tournament_id: tournamentId,
-          stage_id: currentStage?.id,
-          group_id: groupId,
-          tournament_name: tournamentName,
-          group_name: groupName,
-          stage_name: stageName,
-        },
-        onclick: {
-          screen: 'tournament_detail',
-          tournament_id: tournamentId,
-        },
-        is_read: false,
-        sent: true,
-        created_at: new Date().toISOString(),
-      }));
-
-      try {
-        await supabaseAdmin.from('user_notifications').insert(inAppRows);
-      } catch (e) {
-        console.error('[Insert Results user_notifications Error]:', e);
-      }
-    }
+    // Results published notification is handled automatically by database trigger
+    // `notify_tournament_results_published` when group is marked completed.
+    // We only need to handle automatic advancement here to prevent duplicate notifications.
 
     // 2. Automatic Advancement if marked completed and qualification_count is not null and > 0
     if (markCompleted && typeof qualCount === 'number' && qualCount > 0) {
@@ -796,21 +694,46 @@ async function handleCompletionAndAdvancement({
                 .upsert(chatMembers, { onConflict: 'chat_id,user_id' });
             }
 
-            // Send Notification 2: Team has been advanced to next stage!
+            // Advancement notification via user_notifications (Edge function sends push once)
             const teamName = entryObj?.entry_name || 'Your Team';
             if (teamUserIds.size > 0) {
-              await sendOneSignalPush({
-                targetUserIds: Array.from(teamUserIds),
-                title: '🎉 Team Qualified & Advanced!',
-                message: `Congratulations! Your team "${teamName}" has been advanced to ${nextStage.stage_name}!`,
+              const advTitle = '🎉 Team Qualified & Advanced!';
+              const advMsg = `Congratulations! Your team "${teamName}" has been advanced to ${nextStage.stage_name}!`;
+              const advRows = Array.from(teamUserIds).map((uid) => ({
+                user_id: uid,
+                type: 'tournament_team_advanced',
+                title: advTitle,
+                message: advMsg,
                 data: {
                   screen: 'tournament_detail',
-                  type: 'team_advanced',
+                  type: 'tournament_team_advanced',
                   tournament_id: tournamentId,
                   stage_id: nextStage.id,
                   group_id: targetGroup.id,
+                  tournament_name: tournamentName,
+                  stage_name: nextStage.stage_name,
+                  team_name: teamName,
                 },
-              });
+                onclick: {
+                  screen: 'tournament_detail',
+                  tournament_id: tournamentId,
+                },
+                payload: {
+                  priority: 10,
+                  android_accent_color: 'FF84EA00',
+                  headings: { en: advTitle },
+                  contents: { en: advMsg },
+                },
+                is_read: false,
+                sent: false,
+                created_at: new Date().toISOString(),
+              }));
+
+              try {
+                await supabaseAdmin.from('user_notifications').insert(advRows);
+              } catch (e) {
+                console.error('[Insert Team Advanced user_notifications Error]:', e);
+              }
             }
           }
         }
