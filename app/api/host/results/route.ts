@@ -62,7 +62,7 @@ export async function GET(req: NextRequest) {
       return jsonNotFound('Tournament group not found');
     }
 
-    if (group.host_id !== host.id) {
+    if (group.host_id !== host.id && group.host_id !== host.user_id && group.host_id !== authUser.id) {
       return jsonForbidden('You are not assigned as the host of this match group');
     }
 
@@ -310,7 +310,7 @@ export async function POST(req: NextRequest) {
       return jsonNotFound('Tournament group not found');
     }
 
-    if (group.host_id !== host.id) {
+    if (group.host_id !== host.id && group.host_id !== host.user_id && group.host_id !== authUser.id) {
       return jsonForbidden('You are not assigned as the host of this match group');
     }
 
