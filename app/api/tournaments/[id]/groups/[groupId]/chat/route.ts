@@ -420,6 +420,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
             body: JSON.stringify({
               app_id: onesignalAppId,
               include_aliases: { external_id: recipientList },
+              include_external_user_ids: recipientList,
               target_channel: 'push',
               headings: { en: notifTitle },
               contents: { en: notifMsg },
@@ -460,6 +461,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
             tournament_id: tournamentId,
           },
           is_read: false,
+          sent: true,
           created_at: new Date().toISOString(),
         }));
 

@@ -428,7 +428,7 @@ async function sendOneSignalPush({
   if (!onesignalAppId || !onesignalApiKey || targetUserIds.length === 0) return;
 
   try {
-    await fetch('https://onesignal.com/api/v1/notifications', {
+    const res = await fetch('https://onesignal.com/api/v1/notifications', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -439,6 +439,7 @@ async function sendOneSignalPush({
         include_aliases: {
           external_id: targetUserIds,
         },
+        include_external_user_ids: targetUserIds,
         target_channel: 'push',
         headings: { en: title },
         contents: { en: message },
@@ -450,6 +451,12 @@ async function sendOneSignalPush({
         data,
       }),
     });
+    const result = await res.json().catch(() => null);
+    if (!res.ok || result?.errors) {
+      console.warn('[OneSignal Results Push Warning]:', res.status, result);
+    } else {
+      console.log('✅ [OneSignal Results Push Success]:', result?.id, `recipients: ${result?.recipients}`);
+    }
   } catch (err) {
     console.error('[OneSignal Results Push Error]:', err);
   }
@@ -542,6 +549,7 @@ async function handleCompletionAndAdvancement({
           tournament_id: tournamentId,
         },
         is_read: false,
+        sent: true,
         created_at: new Date().toISOString(),
       }));
 

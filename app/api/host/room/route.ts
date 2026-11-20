@@ -172,6 +172,7 @@ async function dispatchRoomPushNotifications(groupId: string, roomId: string, ro
         include_aliases: {
           external_id: targetUserIds,
         },
+        include_external_user_ids: targetUserIds,
         target_channel: 'push',
         headings: { en: title },
         contents: { en: message },
