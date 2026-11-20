@@ -190,6 +190,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
           group_number,
           status,
           scheduled_at,
+          host_id,
           stage:tournament_stages(id, stage_name, stage_number)
         )
       `)
@@ -290,6 +291,22 @@ export async function GET(req: NextRequest, context: RouteContext) {
       }
     }
 
+    // 6b. Fetch assigned match host if available
+    let hostName: string | null = null;
+    let hostPhone: string | null = null;
+    if (group.host_id) {
+      const { data: hostRecord } = await supabaseAdmin
+        .from('tournament_hosts')
+        .select('name, phone')
+        .eq('id', group.host_id)
+        .maybeSingle();
+
+      if (hostRecord) {
+        hostName = hostRecord.name;
+        hostPhone = hostRecord.phone;
+      }
+    }
+
     // Base shared payload
     const baseInfo = {
       entry_id: entryId,
@@ -308,6 +325,8 @@ export async function GET(req: NextRequest, context: RouteContext) {
       result: groupResult,
       group_results: allGroupResultsFormatted,
       is_next_stage_announced: isNextStageAnnounced,
+      host_name: hostName,
+      host_phone: hostPhone,
     };
 
     // 7. Fetch room credentials for this specific group
