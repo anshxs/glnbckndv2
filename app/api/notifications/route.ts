@@ -60,9 +60,9 @@ export async function GET(req: NextRequest) {
     // 1. Fetch user notifications excluding message/chat types
     let query = supabaseAdmin
       .from('user_notifications')
-      .select('id, user_id, type, title, message, data, is_read, created_at, updated_at')
+      .select('id, user_id, type, title, message, data, is_read, created_at')
       .eq('user_id', authUser.id)
-      .not('type', 'in', `(${EXCLUDED_MESSAGE_TYPES.map((t) => `"${t}"`).join(',')})`)
+      .not('type', 'in', `(${EXCLUDED_MESSAGE_TYPES.join(',')})`)
       .order('created_at', { ascending: false })
       .limit(limit);
 
@@ -262,17 +262,30 @@ export async function PATCH(req: NextRequest) {
   const { notification_ids, mark_all_read } = body;
 
   try {
+    // Try RPC first for reliable server-side execution
+    try {
+      const { error: rpcErr } = await supabaseAdmin.rpc('mark_user_notifications_read', {
+        p_user_id: authUser.id,
+        p_notification_ids: notification_ids && notification_ids.length > 0 ? notification_ids : null,
+      });
+      if (!rpcErr) {
+        return jsonSuccess({ updated: true });
+      }
+    } catch {
+      // Fallback to direct query below
+    }
+
     if (mark_all_read) {
       await supabaseAdmin
         .from('user_notifications')
-        .update({ is_read: true, updated_at: new Date().toISOString() })
+        .update({ is_read: true })
         .eq('user_id', authUser.id)
         .eq('is_read', false)
-        .not('type', 'in', `(${EXCLUDED_MESSAGE_TYPES.map((t) => `"${t}"`).join(',')})`);
+        .not('type', 'in', `(${EXCLUDED_MESSAGE_TYPES.join(',')})`);
     } else if (Array.isArray(notification_ids) && notification_ids.length > 0) {
       await supabaseAdmin
         .from('user_notifications')
-        .update({ is_read: true, updated_at: new Date().toISOString() })
+        .update({ is_read: true })
         .eq('user_id', authUser.id)
         .in('id', notification_ids);
     }
