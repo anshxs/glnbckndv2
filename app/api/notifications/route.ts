@@ -267,7 +267,8 @@ export async function PATCH(req: NextRequest) {
         .from('user_notifications')
         .update({ is_read: true, updated_at: new Date().toISOString() })
         .eq('user_id', authUser.id)
-        .eq('is_read', false);
+        .eq('is_read', false)
+        .not('type', 'in', `(${EXCLUDED_MESSAGE_TYPES.map((t) => `"${t}"`).join(',')})`);
     } else if (Array.isArray(notification_ids) && notification_ids.length > 0) {
       await supabaseAdmin
         .from('user_notifications')
