@@ -234,12 +234,36 @@ export async function POST(req: NextRequest, context: RouteContext) {
       return jsonError('Message cannot be empty', 400);
     }
 
-    // 1. Fetch group chat
-    const { data: chat } = await supabaseAdmin
+    // 1. Fetch group chat (or auto-initialize if not yet created)
+    let { data: chat } = await supabaseAdmin
       .from('tournament_group_chats')
       .select('id, status')
       .eq('group_id', groupId)
       .maybeSingle();
+
+    if (!chat) {
+      const { data: group } = await supabaseAdmin
+        .from('tournament_groups')
+        .select('id, group_name')
+        .eq('id', groupId)
+        .maybeSingle();
+
+      if (group) {
+        const { data: newChat } = await supabaseAdmin
+          .from('tournament_group_chats')
+          .insert({
+            group_id: groupId,
+            chat_name: `${group.group_name} Lobby Chat`,
+            status: 'active',
+          })
+          .select()
+          .maybeSingle();
+
+        if (newChat) {
+          chat = newChat;
+        }
+      }
+    }
 
     if (!chat) {
       return jsonNotFound('Group chat not found');
