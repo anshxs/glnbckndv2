@@ -6,9 +6,9 @@ import path from 'path';
 import os from 'os';
 import { Readable } from 'stream';
 
-// Backend compression threshold: 25MB (26,214,400 bytes)
-export const VIDEO_COMPRESSION_THRESHOLD_BYTES = 25 * 1024 * 1024;
-export const MAX_VIDEO_SIZE_BYTES = 120 * 1024 * 1024;
+// Backend compression threshold & hard limits: 15MB (15,728,640 bytes)
+export const VIDEO_COMPRESSION_THRESHOLD_BYTES = 15 * 1024 * 1024;
+export const MAX_VIDEO_SIZE_BYTES = 15 * 1024 * 1024;
 
 /**
  * Checks R2 object metadata to inspect the size of an uploaded video.

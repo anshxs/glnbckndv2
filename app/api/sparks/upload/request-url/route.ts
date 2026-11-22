@@ -56,7 +56,7 @@ export async function POST(req: NextRequest) {
       ? body.duration_ms
       : undefined;
   if (fileSize && (fileSize <= 0 || fileSize > MAX_VIDEO_SIZE_BYTES)) {
-    return jsonError(`Video size must be between 1 byte and ${MAX_VIDEO_SIZE_BYTES / (1024 * 1024)}MB.`);
+    return jsonError(`Video size (${(fileSize / (1024 * 1024)).toFixed(1)}MB) exceeds max allowed limit of ${MAX_VIDEO_SIZE_BYTES / (1024 * 1024)}MB. Please compress before uploading.`);
   }
 
   // Generate unique secure object key: sparks/{creator_id}/{timestamp}_{random}.mp4

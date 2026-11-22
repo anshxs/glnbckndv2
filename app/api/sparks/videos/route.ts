@@ -4,7 +4,6 @@ import { requireAuth, getAuthenticatedUser } from '@/lib/auth';
 import { jsonSuccess, jsonError, jsonUnauthorized } from '@/lib/api-response';
 import { extractHashtags, enrichVideoRecords } from '@/lib/algorithm';
 import { CreateSparkVideoInput } from '@/lib/types';
-import { compressR2VideoIfNeeded } from '@/lib/video-compress';
 
 /**
  * POST /api/sparks/videos
@@ -146,12 +145,8 @@ export async function POST(req: NextRequest) {
     return jsonError('Failed to create video record in database.', 500, insertError?.message);
   }
 
-  // Trigger background compression if uploaded file in R2 exceeds 25MB threshold
-  if (r2Key) {
-    compressR2VideoIfNeeded(r2Key).catch((err) => {
-      console.error('[Background Video Compression Error]:', err);
-    });
-  }
+  // Note: Client device compresses video locally to <= 15MB prior to upload,
+  // avoiding server-side ffmpeg dependency on Vercel serverless functions.
 
   // 4. Extract and insert tags from caption (#tag) and optional payload tags
   const extractedTags = extractHashtags(caption);
