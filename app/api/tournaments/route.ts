@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
 import { getAuthenticatedUser } from '@/lib/auth';
 import { jsonSuccess, jsonError } from '@/lib/api-response';
+import { getUserTournamentParticipation, canUserViewTournament } from '@/lib/tournament-visibility';
 
 /**
  * GET /api/tournaments
@@ -30,24 +31,19 @@ export async function GET(req: NextRequest) {
 
     const now = new Date().toISOString();
 
-    // Optional user authentication to determine registration badges & visibility
+    // Authenticated user participation info (as captain OR as teammate)
     const user = await getAuthenticatedUser(req);
-    let userParticipants: Array<{
-      tournament_id: string;
-      id: string;
-      check_in_status: string;
-      slot_number: number | null;
-    }> = [];
+    const userParticipation = user
+      ? await getUserTournamentParticipation(user.id)
+      : {
+          participatedTourneyIds: new Set<string>(),
+          wonTourneyIds: new Set<string>(),
+          userEntriesByTourney: new Map<string, string[]>(),
+          userParticipantsByTourney: new Map<string, any>(),
+        };
 
-    if (user) {
-      const { data: participants } = await supabaseAdmin
-        .from('tournament_participants')
-        .select('tournament_id, id, check_in_status, slot_number')
-        .eq('participant_id', user.id);
-      userParticipants = participants || [];
-    }
-
-    const userRegisteredTournamentIds = userParticipants.map((p) => p.tournament_id);
+    const { participatedTourneyIds, wonTourneyIds, userParticipantsByTourney } = userParticipation;
+    const userRegisteredTournamentIds = Array.from(participatedTourneyIds);
 
     let query = supabaseAdmin
       .from('tournaments')
@@ -70,6 +66,7 @@ export async function GET(req: NextRequest) {
         stream_url,
         is_big_tournament,
         results_submitted,
+        result_verified,
         payout_status,
         revive_allowed,
         per_kill,
@@ -153,35 +150,27 @@ export async function GET(req: NextRequest) {
 
     const items = tournaments || [];
 
-    const registeredMap = userParticipants.reduce((acc, p) => {
-      acc[p.tournament_id] = {
-        participant_id: p.id,
-        check_in_status: p.check_in_status,
-        slot_number: p.slot_number,
-      };
-      return acc;
-    }, {} as Record<string, { participant_id: string; check_in_status: string; slot_number: number | null }>);
-
     const enriched = items.map((t) => {
-      const reg = registeredMap[t.id];
+      const isRegistered = participatedTourneyIds.has(t.id);
+      const isWinner = wonTourneyIds.has(t.id);
+      const part = userParticipantsByTourney.get(t.id);
+
       return {
         ...t,
-        is_registered: !!reg,
-        my_participant_id: reg?.participant_id ?? null,
-        my_check_in_status: reg?.check_in_status ?? null,
-        my_slot_number: reg?.slot_number ?? null,
+        is_registered: isRegistered,
+        is_winner: isWinner,
+        my_participant_id: part?.id ?? null,
+        my_check_in_status: part?.check_in_status ?? null,
+        my_slot_number: part?.slot_number ?? null,
       };
     });
 
+    // Business Visibility Rules:
+    // 1. "if payout status paid, hide from everyone"
+    // 2. "if result verified, hide from users who didn't win"
+    // 3. "if result submitted, hide from users who haven't participated"
     const visible = enriched.filter((t) => {
-      const isCompleted = t.results_submitted === true || t.status === 'completed';
-      const isPaidOut = t.payout_status === 'paid';
-      if (t.is_registered) {
-        // Show registered tournaments until paid out
-        return !isPaidOut;
-      }
-      // Don't show non-registered tournaments if they are completed
-      return !isCompleted;
+      return canUserViewTournament(t, t.is_registered, t.is_winner);
     });
 
     return jsonSuccess({

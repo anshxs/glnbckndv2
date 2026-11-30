@@ -60,6 +60,24 @@ export async function GET(req: NextRequest, context: RouteContext) {
 
       if (memberEntry && memberEntry.tournament_entries) {
         entry = memberEntry.tournament_entries;
+      } else {
+        // Fallback to check tournament_participants team_members JSON
+        const { data: jsonPart } = await supabaseAdmin
+          .from('tournament_participants')
+          .select('participant_id')
+          .eq('tournament_id', id)
+          .contains('team_members', JSON.stringify([{ user_id: authUser.id }]))
+          .maybeSingle();
+
+        if (jsonPart?.participant_id) {
+          const { data: capEntry } = await supabaseAdmin
+            .from('tournament_entries')
+            .select('*')
+            .eq('tournament_id', id)
+            .eq('captain_id', jsonPart.participant_id)
+            .maybeSingle();
+          entry = capEntry;
+        }
       }
     }
 

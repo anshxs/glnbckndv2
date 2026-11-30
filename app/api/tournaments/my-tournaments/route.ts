@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
 import { requireAuth } from '@/lib/auth';
 import { jsonSuccess, jsonError, jsonUnauthorized } from '@/lib/api-response';
+import { getUserTournamentParticipation, canUserViewTournament } from '@/lib/tournament-visibility';
 
 /**
  * GET /api/tournaments/my-tournaments
@@ -30,87 +31,110 @@ export async function GET(req: NextRequest) {
 
     const now = new Date().toISOString();
 
-    // 1. Fetch user's participant records
-    const { data: participants, error: partError } = await supabaseAdmin
-      .from('tournament_participants')
-      .select(`
-        id,
-        tournament_id,
-        participant_id,
-        team_name,
-        fee_paid,
-        check_in_status,
-        slot_number,
-        created_at,
-        tournament:tournaments(
-          id,
-          tournament_name,
-          categories,
-          type,
-          maptype,
-          totalslots,
-          slotsleft,
-          tournament_datetime,
-          entryfee,
-          prizepool,
-          image_url,
-          banner_url,
-          tc_color,
-          status,
-          results_submitted,
-          tournament_format,
-          current_stage_id,
-          per_kill,
-          game:games(id, name, icon_url, slug)
-        )
-      `)
-      .eq('participant_id', targetUserId)
-      .order('created_at', { ascending: false });
+    // 1. Fetch user's full tournament participation (captain or teammate)
+    const {
+      participatedTourneyIds,
+      wonTourneyIds,
+      userEntriesByTourney,
+      userParticipantsByTourney,
+    } = await getUserTournamentParticipation(targetUserId);
 
-    if (partError) {
-      console.error('[My Tournaments Error]:', partError);
-      return jsonError('Failed to fetch your tournaments', 500, partError.message);
+    const tourneyIdList = Array.from(participatedTourneyIds);
+
+    if (tourneyIdList.length === 0) {
+      return jsonSuccess({
+        tournaments: [],
+        total_count: 0,
+        page,
+        limit,
+        has_more: false,
+      });
     }
 
-    const items = participants || [];
+    // 2. Fetch tournament records
+    const { data: tournaments, error: tourError } = await supabaseAdmin
+      .from('tournaments')
+      .select(`
+        id,
+        tournament_name,
+        categories,
+        type,
+        maptype,
+        totalslots,
+        slotsleft,
+        tournament_datetime,
+        entryfee,
+        prizepool,
+        image_url,
+        banner_url,
+        tc_color,
+        status,
+        results_submitted,
+        result_verified,
+        payout_status,
+        prizedistribution,
+        tournament_format,
+        current_stage_id,
+        per_kill,
+        game:games(id, name, icon_url, slug)
+      `)
+      .in('id', tourneyIdList)
+      .order('tournament_datetime', { ascending: false });
 
-    // Filter by tournament date/status
-    let filtered = items.filter((p) => p.tournament != null);
+    if (tourError) {
+      console.error('[My Tournaments Tournaments Error]:', tourError);
+      return jsonError('Failed to fetch your tournaments', 500, tourError.message);
+    }
+
+    const items = tournaments || [];
+
+    // 3. Apply Visibility Rules & Status Filters:
+    // - "if payout status paid, hide from everyone"
+    // - "if result verified, hide from users who didn't win"
+    // - "if result submitted, hide from users who haven't participated" (user is participant)
+    let filtered = items.filter((t) => {
+      const isWinner = wonTourneyIds.has(t.id);
+      return canUserViewTournament(t, true, isWinner);
+    });
 
     if (filter === 'upcoming') {
       filtered = filtered.filter(
-        (p: any) =>
-          !p.tournament.results_submitted &&
-          p.tournament.status !== 'completed' &&
-          new Date(p.tournament.tournament_datetime).toISOString() >= now
+        (t: any) =>
+          !t.results_submitted &&
+          t.status !== 'completed' &&
+          new Date(t.tournament_datetime).toISOString() >= now
       );
     } else if (filter === 'ongoing') {
       filtered = filtered.filter(
-        (p: any) =>
-          !p.tournament.results_submitted &&
-          p.tournament.status !== 'completed' &&
-          new Date(p.tournament.tournament_datetime).toISOString() < now
+        (t: any) =>
+          !t.results_submitted &&
+          t.status !== 'completed' &&
+          new Date(t.tournament_datetime).toISOString() < now
       );
     } else if (filter === 'completed') {
       filtered = filtered.filter(
-        (p: any) =>
-          p.tournament.results_submitted === true ||
-          p.tournament.status === 'completed'
+        (t: any) =>
+          t.results_submitted === true ||
+          t.status === 'completed'
       );
     }
 
     const paginated = filtered.slice(offset, offset + limit);
 
-    // 2. Get entry statuses for these tournaments
-    const tournamentIds = paginated.map((p) => p.tournament_id);
-    let entryMap: Record<string, any> = {};
+    // 4. Fetch entry names / statuses for paginated tournaments
+    const pageTourneyIds = paginated.map((t) => t.id);
+    const entryIdsToFetch: string[] = [];
+    pageTourneyIds.forEach((tId) => {
+      const eList = userEntriesByTourney.get(tId) || [];
+      entryIdsToFetch.push(...eList);
+    });
 
-    if (tournamentIds.length > 0) {
+    let entryMap: Record<string, any> = {};
+    if (entryIdsToFetch.length > 0) {
       const { data: entries } = await supabaseAdmin
         .from('tournament_entries')
         .select('id, tournament_id, entry_name, status, entry_type')
-        .eq('captain_id', targetUserId)
-        .in('tournament_id', tournamentIds);
+        .in('id', entryIdsToFetch);
 
       if (entries) {
         entryMap = entries.reduce((acc, e) => {
@@ -120,17 +144,29 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const formatted = paginated.map((p: any) => ({
-      participant_id: p.id,
-      tournament_id: p.tournament_id,
-      team_name: p.team_name,
-      check_in_status: p.check_in_status,
-      slot_number: p.slot_number,
-      registered_at: p.created_at,
-      entry_status: entryMap[p.tournament_id]?.status || 'registered',
-      entry_id: entryMap[p.tournament_id]?.id || null,
-      tournament: p.tournament,
-    }));
+    const formatted = paginated.map((t: any) => {
+      const part = userParticipantsByTourney.get(t.id);
+      const entry = entryMap[t.id];
+      const isWinner = wonTourneyIds.has(t.id);
+
+      return {
+        participant_id: part?.id ?? null,
+        tournament_id: t.id,
+        team_name: part?.team_name || entry?.entry_name || 'My Team',
+        check_in_status: part?.check_in_status || 'not_checked_in',
+        slot_number: part?.slot_number ?? null,
+        registered_at: part?.created_at ?? null,
+        entry_status: entry?.status || 'registered',
+        entry_id: entry?.id || null,
+        is_registered: true,
+        is_winner: isWinner,
+        tournament: {
+          ...t,
+          is_registered: true,
+          is_winner: isWinner,
+        },
+      };
+    });
 
     return jsonSuccess({
       tournaments: formatted,

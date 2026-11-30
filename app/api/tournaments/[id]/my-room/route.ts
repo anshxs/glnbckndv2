@@ -31,7 +31,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
     // 1. Verify tournament exists
     const { data: tournament, error: tourError } = await supabaseAdmin
       .from('tournaments')
-      .select('id, tournament_name, status, results_submitted')
+      .select('id, tournament_name, status, results_submitted, result_verified, payout_status')
       .eq('id', id)
       .single();
 
@@ -39,14 +39,31 @@ export async function GET(req: NextRequest, context: RouteContext) {
       return jsonNotFound('Tournament not found');
     }
 
+    if (tournament.payout_status && tournament.payout_status.toLowerCase() === 'paid') {
+      return jsonSuccess({
+        available: false,
+        message: 'This tournament has concluded and payouts have been completed.',
+        entry_name: null,
+        team_name: null,
+        team_members: [],
+        group_id: null,
+        group_name: null,
+        slot_number: null,
+        room_id: null,
+        room_password: null,
+        result: null,
+      });
+    }
+
     // 2. Locate user's active entry in this tournament
     // Either captain or team member
     let entryId: string | null = null;
     let entryName: string | null = null;
+    let captainId: string | null = null;
 
     const { data: captainEntry } = await supabaseAdmin
       .from('tournament_entries')
-      .select('id, entry_name, status')
+      .select('id, entry_name, status, captain_id')
       .eq('tournament_id', id)
       .eq('captain_id', authUser.id)
       .neq('status', 'eliminated')
@@ -56,12 +73,13 @@ export async function GET(req: NextRequest, context: RouteContext) {
     if (captainEntry) {
       entryId = captainEntry.id;
       entryName = captainEntry.entry_name;
+      captainId = captainEntry.captain_id;
     } else {
       const { data: membership } = await supabaseAdmin
         .from('tournament_entry_members')
         .select(`
           entry_id,
-          entry:tournament_entries!inner(id, tournament_id, entry_name, status)
+          entry:tournament_entries!inner(id, tournament_id, entry_name, status, captain_id)
         `)
         .eq('user_id', authUser.id)
         .eq('entry.tournament_id', id)
@@ -72,6 +90,32 @@ export async function GET(req: NextRequest, context: RouteContext) {
       if (membership && membership.entry) {
         entryId = (membership.entry as any).id;
         entryName = (membership.entry as any).entry_name;
+        captainId = (membership.entry as any).captain_id;
+      } else {
+        // Fallback: Check if user is recorded in tournament_participants.team_members JSON
+        const { data: jsonPart } = await supabaseAdmin
+          .from('tournament_participants')
+          .select('id, participant_id, team_name')
+          .eq('tournament_id', id)
+          .contains('team_members', JSON.stringify([{ user_id: authUser.id }]))
+          .maybeSingle();
+
+        if (jsonPart) {
+          captainId = jsonPart.participant_id;
+          const { data: capEntry } = await supabaseAdmin
+            .from('tournament_entries')
+            .select('id, entry_name, status, captain_id')
+            .eq('tournament_id', id)
+            .eq('captain_id', jsonPart.participant_id)
+            .neq('status', 'eliminated')
+            .neq('status', 'withdrawn')
+            .maybeSingle();
+
+          if (capEntry) {
+            entryId = capEntry.id;
+            entryName = capEntry.entry_name;
+          }
+        }
       }
     }
 
@@ -97,13 +141,26 @@ export async function GET(req: NextRequest, context: RouteContext) {
       .select('id, user_id, role')
       .eq('entry_id', entryId);
 
-    // Also check tournament_participants
-    const { data: participantRecord } = await supabaseAdmin
+    // Also check tournament_participants for team members
+    let participantRecord: any = null;
+    const { data: directPart } = await supabaseAdmin
       .from('tournament_participants')
       .select('team_members, participant_id')
       .eq('tournament_id', id)
       .eq('participant_id', authUser.id)
       .maybeSingle();
+
+    if (directPart) {
+      participantRecord = directPart;
+    } else if (captainId) {
+      const { data: capPart } = await supabaseAdmin
+        .from('tournament_participants')
+        .select('team_members, participant_id')
+        .eq('tournament_id', id)
+        .eq('participant_id', captainId)
+        .maybeSingle();
+      participantRecord = capPart;
+    }
 
     const partTeamMembers = Array.isArray(participantRecord?.team_members)
       ? participantRecord.team_members
