@@ -23,13 +23,14 @@ export async function GET(req: NextRequest, context: RouteContext) {
 
     const user = await getAuthenticatedUser(req);
 
-    // Fetch tournament with game details and current stage info
+    // Fetch tournament with game details and linked organization
     const { data: tournament, error: tournamentError } = await supabaseAdmin
       .from('tournaments')
       .select(
         `
         *,
-        game:games(id, name, icon_url, slug)
+        game:games(id, name, icon_url, slug),
+        organiser:organizations(id, name, slug, description, logo_url, banner_url, contact, support_contact, discord_url, instagram_url, youtube_url, website_url, is_verified, created_at)
       `
       )
       .eq('id', id)

@@ -76,7 +76,9 @@ export async function GET(req: NextRequest) {
         tournament_format,
         current_stage_id,
         per_kill,
-        game:games(id, name, icon_url, slug)
+        organiser_id,
+        game:games(id, name, icon_url, slug),
+        organiser:organizations(id, name, slug, logo_url, is_verified)
       `)
       .in('id', tourneyIdList)
       .order('tournament_datetime', { ascending: false });

@@ -75,11 +75,13 @@ export async function GET(req: NextRequest) {
         is_external,
         external_link,
         game_id,
+        organiser_id,
         status,
         tournament_format,
         current_stage_id,
         created_at,
-        game:games(id, name, icon_url, slug)
+        game:games(id, name, icon_url, slug),
+        organiser:organizations(id, name, slug, logo_url, banner_url, contact, is_verified)
       `,
         { count: 'exact' }
       );
