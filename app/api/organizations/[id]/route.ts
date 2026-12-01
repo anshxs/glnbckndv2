@@ -58,6 +58,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
         tournament_datetime,
         entryfee,
         prizepool,
+        is_rupee_prizepool,
         image_url,
         banner_url,
         prizedistribution,

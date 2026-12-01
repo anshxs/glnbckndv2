@@ -65,6 +65,7 @@ export async function GET(req: NextRequest) {
         tournament_datetime,
         entryfee,
         prizepool,
+        is_rupee_prizepool,
         image_url,
         banner_url,
         tc_color,
