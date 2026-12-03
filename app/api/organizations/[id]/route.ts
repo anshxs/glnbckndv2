@@ -22,7 +22,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
     const { data: organization, error: orgError } = await supabaseAdmin
       .from('organizations')
       .select(
-        'id, name, slug, description, logo_url, banner_url, contact, support_contact, discord_url, instagram_url, youtube_url, website_url, is_verified, created_at'
+        'id, name, slug, description, logo_url, banner_url, contact, support_contact, discord_url, instagram_url, youtube_url, website_url, is_verified, owner_id, created_at'
       )
       .eq('id', id)
       .maybeSingle();
