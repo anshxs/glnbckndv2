@@ -1,7 +1,13 @@
 import { NextRequest } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase';
-import { getAuthenticatedUser } from '@/lib/auth';
-import { jsonSuccess, jsonError, jsonNotFound } from '@/lib/api-response';
+import { getAuthenticatedUser, requireAuth } from '@/lib/auth';
+import {
+  jsonSuccess,
+  jsonError,
+  jsonNotFound,
+  jsonUnauthorized,
+  jsonForbidden,
+} from '@/lib/api-response';
 import { getUserTournamentParticipation, canUserViewTournament } from '@/lib/tournament-visibility';
 
 interface RouteContext {
@@ -118,4 +124,88 @@ export async function GET(req: NextRequest, context: RouteContext) {
     console.error('[Organization Detail Exception]:', err);
     return jsonError('Internal server error loading organization', 500, err?.message);
   }
+}
+
+function cleanOptionalText(value: unknown, maxLen: number): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
+/**
+ * PATCH /api/organizations/[id]
+ * Updates an organization owned by the authenticated user.
+ */
+export async function PATCH(req: NextRequest, context: RouteContext) {
+  let authUser;
+  try {
+    authUser = await requireAuth(req);
+  } catch {
+    return jsonUnauthorized('Authentication required to update organization.');
+  }
+
+  const { id } = await context.params;
+  if (!id) {
+    return jsonError('Organization ID is required.', 400);
+  }
+
+  const { data: existing, error: fetchErr } = await supabaseAdmin
+    .from('organizations')
+    .select('id, owner_id')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (fetchErr || !existing) {
+    return jsonNotFound('Organization not found.');
+  }
+  if (existing.owner_id !== authUser.id) {
+    return jsonForbidden('You do not own this organization.');
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = (await req.json()) as Record<string, unknown>;
+  } catch {
+    return jsonError('Invalid JSON body.', 400);
+  }
+
+  const name = cleanOptionalText(body.name, 80);
+  const supportContact = cleanOptionalText(body.support_contact, 120);
+  if (!name || name.length < 2) {
+    return jsonError('Organization name must be at least 2 characters.', 400);
+  }
+  if (!supportContact) {
+    return jsonError('Support contact is required.', 400);
+  }
+
+  const updates: Record<string, unknown> = {
+    name,
+    support_contact: supportContact,
+    contact: cleanOptionalText(body.contact, 60),
+    description: cleanOptionalText(body.description, 1000),
+    instagram_url: cleanOptionalText(body.instagram_url, 250),
+    discord_url: cleanOptionalText(body.discord_url, 250),
+    youtube_url: cleanOptionalText(body.youtube_url, 250),
+    website_url: cleanOptionalText(body.website_url, 250),
+  };
+
+  if (body.logo_url !== undefined) {
+    updates.logo_url = cleanOptionalText(body.logo_url, 500);
+  }
+
+  const { data: updated, error: updateErr } = await supabaseAdmin
+    .from('organizations')
+    .update(updates)
+    .eq('id', id)
+    .select(
+      'id, name, slug, description, logo_url, banner_url, contact, support_contact, discord_url, instagram_url, youtube_url, website_url, is_verified, owner_id, created_at',
+    )
+    .single();
+
+  if (updateErr || !updated) {
+    return jsonError(updateErr?.message || 'Failed to update organization.', 400);
+  }
+
+  return jsonSuccess({ organization: updated });
 }
