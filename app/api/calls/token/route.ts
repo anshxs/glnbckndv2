@@ -95,6 +95,7 @@ export async function POST(req: Request) {
 
     const scope = String(body.scope || '').trim();
     const targetId = String(body.targetId || '').trim();
+    const callSessionId = body.callSessionId ? String(body.callSessionId).trim() : '';
     const callType = body.callType === 'video' ? 'video' : 'audio';
 
     if (scope !== 'dm' && scope !== 'group') {
@@ -105,7 +106,31 @@ export async function POST(req: Request) {
     }
 
     let roomName: string;
-    if (scope === 'dm') {
+    if (callSessionId && UUID_REGEX.test(callSessionId)) {
+      const { data: sessionRow, error: sessErr } = await supabaseAdmin
+        .from('call_sessions')
+        .select('id, room_name, caller_id, callee_id, invited_user_ids, status')
+        .eq('id', callSessionId)
+        .maybeSingle();
+
+      if (sessErr || !sessionRow) {
+        return jsonError('Call session not found.', 404);
+      }
+      if (['ended', 'missed', 'declined'].includes(String(sessionRow.status))) {
+        return jsonError('Call has already ended.', 410);
+      }
+      const invited = Array.isArray(sessionRow.invited_user_ids)
+        ? sessionRow.invited_user_ids.map(String)
+        : [];
+      const isAllowed =
+        sessionRow.caller_id === user.id ||
+        sessionRow.callee_id === user.id ||
+        invited.includes(user.id);
+      if (!isAllowed) {
+        return jsonForbidden('Not a participant in this call.');
+      }
+      roomName = String(sessionRow.room_name);
+    } else if (scope === 'dm') {
       if (targetId === user.id) {
         return jsonError('Cannot call yourself.', 400);
       }
