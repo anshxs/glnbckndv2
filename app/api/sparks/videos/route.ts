@@ -55,6 +55,22 @@ export async function POST(req: NextRequest) {
       ? body.audio_id.trim().slice(0, 100)
       : null;
 
+  const organization_id: string | null =
+    typeof body.organization_id === 'string' && body.organization_id.trim().length > 0
+      ? body.organization_id.trim()
+      : null;
+
+  if (organization_id) {
+    const { data: orgRow } = await supabaseAdmin
+      .from('organizations')
+      .select('id, owner_id')
+      .eq('id', organization_id)
+      .maybeSingle();
+    if (!orgRow || orgRow.owner_id !== authUser.id) {
+      return jsonError('You do not own this organization.', 403);
+    }
+  }
+
   const validVisibilities = ['public', 'private', 'followers_only'];
   const visibility = validVisibilities.includes(body.visibility) ? body.visibility : 'public';
 
@@ -116,6 +132,7 @@ export async function POST(req: NextRequest) {
   // 3. Insert video using service role client
   const insertPayload = {
     creator_id: authUser.id,
+    organization_id,
     video_url,
     thumbnail_url,
     caption,
@@ -200,6 +217,7 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = new URL(req.url);
   const creatorId = searchParams.get('creator_id');
+  const organizationId = searchParams.get('organization_id');
   const category = searchParams.get('category');
   const limit = Math.min(Math.max(parseInt(searchParams.get('limit') || '20', 10), 1), 50);
   const page = Math.max(parseInt(searchParams.get('page') || '0', 10), 0);
@@ -210,8 +228,18 @@ export async function GET(req: NextRequest) {
     .eq('status', 'active')
     .eq('moderation_status', 'approved');
 
-  if (creatorId) {
-    query = query.eq('creator_id', creatorId);
+  if (organizationId) {
+    query = query.eq('organization_id', organizationId);
+    const { data: orgRow } = await supabaseAdmin
+      .from('organizations')
+      .select('owner_id')
+      .eq('id', organizationId)
+      .maybeSingle();
+    if (!orgRow || orgRow.owner_id !== authUser.id) {
+      query = query.eq('visibility', 'public');
+    }
+  } else if (creatorId) {
+    query = query.eq('creator_id', creatorId).is('organization_id', null);
     // If not caller's own videos, only allow public visibility
     if (authUser.id !== creatorId) {
       query = query.eq('visibility', 'public');
