@@ -11,7 +11,7 @@ export function middleware(request: NextRequest) {
     response.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     response.headers.set(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, X-Requested-With, Accept, Origin'
+      'Content-Type, Authorization, X-Requested-With, Accept, Origin, x-glenn-timestamp, x-glenn-signature, x-glenn-build-hash'
     );
     response.headers.set('Access-Control-Max-Age', '86400');
     return response;
