@@ -327,13 +327,22 @@ export async function enrichVideoRecords(
 
   const videoIds = videos.map((v) => v.id);
   const creatorIds = Array.from(new Set(videos.map((v) => v.creator_id)));
+  const orgIds = Array.from(
+    new Set(videos.map((v) => v.organization_id).filter((id): id is string => typeof id === 'string' && id.length > 0))
+  );
 
   // Batch queries
-  const [creatorsRes, tagsRes, userLikesRes, userSavesRes] = await Promise.all([
+  const [creatorsRes, orgsRes, tagsRes, userLikesRes, userSavesRes] = await Promise.all([
     supabaseAdmin
       .from('sensitive_userdata')
       .select('id, username, name, avatarurl, is_bluetick, is_redtick')
       .in('id', creatorIds),
+    orgIds.length > 0
+      ? supabaseAdmin
+          .from('organizations')
+          .select('id, name, logo_url, is_verified')
+          .in('id', orgIds)
+      : Promise.resolve({ data: [] }),
     supabaseAdmin.from('sparks_video_tags').select('video_id, tag').in('video_id', videoIds),
     userId
       ? supabaseAdmin
@@ -353,6 +362,9 @@ export async function enrichVideoRecords(
 
   const creatorMap = new Map<string, any>();
   creatorsRes.data?.forEach((c) => creatorMap.set(c.id, c));
+
+  const orgMap = new Map<string, any>();
+  orgsRes.data?.forEach((o: any) => orgMap.set(o.id, o));
 
   const tagsMap = new Map<string, string[]>();
   tagsRes.data?.forEach((t) => {
@@ -379,6 +391,8 @@ export async function enrichVideoRecords(
       return {
         id: v.id,
         creator_id: v.creator_id,
+        organization_id: v.organization_id || null,
+        organization: v.organization_id ? orgMap.get(v.organization_id) || null : null,
         video_url: resolvedUrl,
         thumbnail_url: v.thumbnail_url,
         caption: v.caption,

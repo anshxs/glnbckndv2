@@ -29,6 +29,13 @@ export interface UpdateSparkVideoInput {
 export interface SparkVideoRecord {
   id: string;
   creator_id: string;
+  organization_id?: string | null;
+  organization?: {
+    id: string;
+    name: string;
+    logo_url: string | null;
+    is_verified?: boolean;
+  } | null;
   video_url: string;
   thumbnail_url: string | null;
   caption: string | null;
