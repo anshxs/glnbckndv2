@@ -125,7 +125,18 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const isSolo = normalizedType.includes('solo') || (!isSquad && !isDuo);
     const requiredSlots = isSquad ? 4 : isDuo ? 2 : 1;
 
-    let validatedTeamMembers: Array<{ user_id: string; ffuid?: string; ffname?: string; role?: string }> = [];
+    const registrationMode =
+      (body as any)?.registration_mode === 'manual_roster'
+        ? 'manual_roster'
+        : 'app_team';
+
+    let validatedTeamMembers: Array<{
+      user_id?: string;
+      ffuid?: string;
+      ffname?: string;
+      role?: string;
+      is_manual?: boolean;
+    }> = [];
 
     if (isSolo) {
       validatedTeamMembers = [
@@ -134,6 +145,69 @@ export async function POST(req: NextRequest, context: RouteContext) {
           role: 'captain',
         },
       ];
+    } else if (registrationMode === 'manual_roster') {
+      if (!Array.isArray(body.team_members) || body.team_members.length !== requiredSlots) {
+        return jsonError(
+          `This ${tournament.type} tournament requires exactly ${requiredSlots} team members.`,
+          400
+        );
+      }
+
+      const firstMember = body.team_members[0];
+      if (!firstMember || !firstMember.user_id || firstMember.user_id !== authUser.id) {
+        return jsonError(
+          'The 1st team member must be the registering user (you).',
+          400
+        );
+      }
+
+      const { data: captainUser, error: capErr } = await supabaseAdmin
+        .from('sensitive_userdata')
+        .select('id, ffuid, ffname, username, name')
+        .eq('id', authUser.id)
+        .maybeSingle();
+
+      if (capErr || !captainUser || !captainUser.ffuid?.trim() || !captainUser.ffname?.trim()) {
+        return jsonError(
+          'Please set your Free Fire IGN and UID in Slot 1 before registering.',
+          400
+        );
+      }
+
+      const seenUids = new Set<string>([captainUser.ffuid.trim()]);
+      validatedTeamMembers = [
+        {
+          user_id: authUser.id,
+          ffuid: captainUser.ffuid.trim(),
+          ffname: captainUser.ffname.trim(),
+          role: 'captain',
+        },
+      ];
+
+      for (let i = 1; i < body.team_members.length; i++) {
+        const m = body.team_members[i];
+        const ign = typeof m?.ffname === 'string' ? m.ffname.trim() : '';
+        const uid = typeof m?.ffuid === 'string' ? m.ffuid.trim() : '';
+        if (!ign || !uid) {
+          return jsonError(
+            `Please enter both IGN and UID for Player ${i + 1}.`,
+            400
+          );
+        }
+        if (seenUids.has(uid)) {
+          return jsonError(
+            `Duplicate Free Fire UID detected for Player ${i + 1}.`,
+            400
+          );
+        }
+        seenUids.add(uid);
+        validatedTeamMembers.push({
+          ffuid: uid,
+          ffname: ign,
+          role: 'player',
+          is_manual: true,
+        });
+      }
     } else {
       if (!Array.isArray(body.team_members) || body.team_members.length !== requiredSlots) {
         return jsonError(
@@ -269,8 +343,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
     const otherMemberIds = validatedTeamMembers
       .map((m) => m.user_id)
-      .filter((uid) => uid && uid !== authUser.id);
-    const requiresTeamApproval = !isSolo && otherMemberIds.length > 0;
+      .filter((uid): uid is string => typeof uid === 'string' && uid.length > 0 && uid !== authUser.id);
+    const requiresTeamApproval =
+      !isSolo && registrationMode === 'app_team' && otherMemberIds.length > 0;
     const nowIso = new Date().toISOString();
 
     // 7. Create Tournament Entry row
@@ -283,7 +358,10 @@ export async function POST(req: NextRequest, context: RouteContext) {
         captain_id: authUser.id,
         status: requiresTeamApproval ? 'pending_approval' : 'registered',
         entry_source: 'registration',
-        metadata: body.metadata || {},
+        metadata: {
+          ...(body.metadata || {}),
+          registration_mode: isSolo ? 'solo' : registrationMode,
+        },
       })
       .select()
       .single();
@@ -293,22 +371,26 @@ export async function POST(req: NextRequest, context: RouteContext) {
       return jsonError('Failed to create tournament competitor entry.', 500, entryError?.message);
     }
 
-    // 8. Create Entry Members
-    const membersToInsert = validatedTeamMembers.map((m) => ({
-      entry_id: entry.id,
-      user_id: m.user_id,
-      role: m.role || 'player',
-      approval_status:
-        !requiresTeamApproval || m.user_id === authUser.id
-          ? 'approved'
-          : 'pending',
-      responded_at:
-        !requiresTeamApproval || m.user_id === authUser.id ? nowIso : null,
-    }));
+    // 8. Create Entry Members (only in-app users with valid user_id)
+    const membersToInsert = validatedTeamMembers
+      .filter((m): m is typeof m & { user_id: string } => typeof m.user_id === 'string' && m.user_id.length > 0)
+      .map((m) => ({
+        entry_id: entry.id,
+        user_id: m.user_id,
+        role: m.role || 'player',
+        approval_status:
+          !requiresTeamApproval || m.user_id === authUser.id
+            ? 'approved'
+            : 'pending',
+        responded_at:
+          !requiresTeamApproval || m.user_id === authUser.id ? nowIso : null,
+      }));
 
-    await supabaseAdmin
-      .from('tournament_entry_members')
-      .insert(membersToInsert);
+    if (membersToInsert.length > 0) {
+      await supabaseAdmin
+        .from('tournament_entry_members')
+        .insert(membersToInsert);
+    }
 
     if (requiresTeamApproval) {
       const { data: captainProfile } = await supabaseAdmin
@@ -349,7 +431,10 @@ export async function POST(req: NextRequest, context: RouteContext) {
       await finalizeTournamentEntryRegistration({
         tournamentId: id,
         entryId: entry.id,
-        teamMembers: validatedTeamMembers,
+        teamMembers: membersToInsert.map((m) => ({
+          user_id: m.user_id,
+          role: m.role,
+        })),
         currentSlotsLeft: tournament.slotsleft,
       });
 
