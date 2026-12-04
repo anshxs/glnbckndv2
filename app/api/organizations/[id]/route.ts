@@ -209,3 +209,45 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
 
   return jsonSuccess({ organization: updated });
 }
+
+/**
+ * DELETE /api/organizations/[id]
+ * Deletes an organization owned by the authenticated user.
+ */
+export async function DELETE(req: NextRequest, context: RouteContext) {
+  let authUser;
+  try {
+    authUser = await requireAuth(req);
+  } catch {
+    return jsonUnauthorized('Authentication required to delete organization.');
+  }
+
+  const { id } = await context.params;
+  if (!id) {
+    return jsonError('Organization ID is required.', 400);
+  }
+
+  const { data: existing, error: fetchErr } = await supabaseAdmin
+    .from('organizations')
+    .select('id, owner_id')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (fetchErr || !existing) {
+    return jsonNotFound('Organization not found.');
+  }
+  if (existing.owner_id !== authUser.id) {
+    return jsonForbidden('You do not own this organization.');
+  }
+
+  const { error: deleteErr } = await supabaseAdmin
+    .from('organizations')
+    .delete()
+    .eq('id', id);
+
+  if (deleteErr) {
+    return jsonError(deleteErr.message || 'Failed to delete organization.', 400);
+  }
+
+  return jsonSuccess({ deleted: true, id });
+}
