@@ -75,24 +75,15 @@ begin
     where is_creator = true
   loop
     select
+      coalesce(sum(sv.view_count), 0)::integer,
       coalesce(sum(sv.like_count), 0)::integer,
       coalesce(sum(sv.share_count), 0)::integer,
       coalesce(sum(sv.save_count), 0)::integer
-    into v_total_likes, v_total_shares, v_total_saves
+    into v_total_views, v_total_likes, v_total_shares, v_total_saves
     from public.sparks_videos sv
     where sv.creator_id = v_creator.id
       and sv.status = 'active'
       and sv.moderation_status = 'approved';
-
-    select count(distinct (v.video_id::text || ':' || v.user_id::text))::integer
-    into v_total_views
-    from public.sparks_video_views v
-    join public.sparks_videos sv on sv.id = v.video_id
-    where sv.creator_id = v_creator.id
-      and sv.status = 'active'
-      and sv.moderation_status = 'approved'
-      and v.user_id <> v_creator.id
-      and (v.watched_ms >= 3000 or v.completed = true);
 
     v_unpaid_views := greatest(0, v_total_views - v_creator.last_paid_views);
 
@@ -100,8 +91,7 @@ begin
       v_engagement_rate :=
         (v_total_likes + v_total_shares * 2 + v_total_saves * 2)::numeric
         / greatest(1, v_total_views)::numeric;
-      v_multiplier := 1.0 + least(0.5, v_engagement_rate * 2.5);
-      v_gems := greatest(0, floor(v_unpaid_views * 0.02 * v_multiplier)::integer);
+      v_gems := greatest(0, floor(v_unpaid_views * 0.5)::integer);
     else
       v_engagement_rate := 0;
       v_gems := 0;

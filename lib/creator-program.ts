@@ -2,7 +2,7 @@ import { supabaseAdmin } from '@/lib/supabase';
 
 export const CREATOR_MIN_FOLLOWERS = 100;
 export const CREATOR_MIN_VERIFIED_VIEWS_30D = 5000;
-export const CREATOR_BASE_GEMS_PER_VIEW = 0.02; // 2 gems per 100 verified unique views
+export const CREATOR_BASE_GEMS_PER_VIEW = 0.5; // 0.5 gems per view
 
 export type CreatorApplicationRecord = {
   id: string;
@@ -61,8 +61,7 @@ export function calculateCreatorRevenueGems(params: {
   const engagementScore =
     (totalLikes + totalShares * 2 + totalSaves * 2) /
     Math.max(1, totalVerifiedUniqueViews);
-  const multiplier = 1.0 + Math.min(0.5, engagementScore * 2.5);
-  const gems = Math.floor(unpaidViews * CREATOR_BASE_GEMS_PER_VIEW * multiplier);
+  const gems = Math.floor(unpaidViews * CREATOR_BASE_GEMS_PER_VIEW);
 
   return {
     gems: Math.max(0, gems),
@@ -87,7 +86,7 @@ export async function getCreatorProgramStatus(
         .eq('following_id', userId),
       supabaseAdmin
         .from('sparks_videos')
-        .select('id, like_count, share_count, save_count')
+        .select('id, view_count, like_count, share_count, save_count')
         .eq('creator_id', userId)
         .eq('status', 'active')
         .eq('moderation_status', 'approved'),
@@ -116,17 +115,18 @@ export async function getCreatorProgramStatus(
     .map((row) => row.id)
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
 
+  let totalViews = 0;
   let totalLikes = 0;
   let totalShares = 0;
   let totalSaves = 0;
   for (const video of videos) {
+    totalViews += Number(video.view_count ?? 0);
     totalLikes += Number(video.like_count ?? 0);
     totalShares += Number(video.share_count ?? 0);
     totalSaves += Number(video.save_count ?? 0);
   }
 
   let verifiedViews30d = 0;
-  let totalVerifiedUniqueViews = 0;
 
   if (videoIds.length > 0) {
     const viewsRes = await supabaseAdmin
@@ -138,21 +138,20 @@ export async function getCreatorProgramStatus(
 
     if (viewsRes.error) throw viewsRes.error;
 
-    const uniqueAllTime = new Set<string>();
     const unique30d = new Set<string>();
 
     for (const view of viewsRes.data ?? []) {
       const key = `${view.video_id}:${view.user_id}`;
-      uniqueAllTime.add(key);
       const endedMs = view.ended_at ? Date.parse(view.ended_at) : 0;
       if (endedMs >= thirtyDaysAgoMs) {
         unique30d.add(key);
       }
     }
 
-    totalVerifiedUniqueViews = uniqueAllTime.size;
     verifiedViews30d = unique30d.size;
   }
+
+  const totalVerifiedUniqueViews = totalViews;
 
   const application =
     !applicationRes.error && applicationRes.data
