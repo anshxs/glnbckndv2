@@ -158,7 +158,30 @@ export async function GET(req: NextRequest, context: RouteContext) {
             .maybeSingle(),
         ]);
 
-        userStatus.entry_members = membersRes.data || [];
+        const rawMembers = membersRes.data || [];
+        const memberUserIds = rawMembers
+          .map((m: any) => m.user_id)
+          .filter((uid: any) => typeof uid === 'string' && uid.length > 0);
+        let memberProfileMap = new Map<string, any>();
+        if (memberUserIds.length > 0) {
+          const { data: profiles } = await supabaseAdmin
+            .from('sensitive_userdata')
+            .select('id, username, name, avatarurl')
+            .in('id', memberUserIds);
+          memberProfileMap = new Map(
+            (profiles || []).map((p: any) => [p.id, p]),
+          );
+        }
+
+        userStatus.entry_members = rawMembers.map((m: any) => {
+          const prof = memberProfileMap.get(m.user_id);
+          return {
+            ...m,
+            username: prof?.username ?? null,
+            name: prof?.name ?? null,
+            avatarurl: prof?.avatarurl ?? null,
+          };
+        });
         const groupEntry = groupEntryRes.data;
 
         if (groupEntry && groupEntry.group) {
