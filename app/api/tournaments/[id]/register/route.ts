@@ -324,7 +324,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
         tournamentId: id,
         tournamentName: tournament.tournament_name || 'Tournament',
         entryId: entry.id,
-        teamName: entryName,
+        teamName: entryName || 'Team',
         captainId: authUser.id,
         captainName,
         recipientUserIds: otherMemberIds,
