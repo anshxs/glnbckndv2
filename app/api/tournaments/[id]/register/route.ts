@@ -38,7 +38,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
     // 1. Fetch tournament
     const { data: tournament, error: tourError } = await supabaseAdmin
       .from('tournaments')
-      .select('id, tournament_name, type, totalslots, slotsleft, tournament_datetime, entryfee, registration_allowed, status')
+      .select('id, tournament_name, type, registration_mode, totalslots, slotsleft, tournament_datetime, entryfee, registration_allowed, status')
       .eq('id', id)
       .single();
 
@@ -126,7 +126,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const requiredSlots = isSquad ? 4 : isDuo ? 2 : 1;
 
     const registrationMode =
-      (body as any)?.registration_mode === 'manual_roster'
+      tournament.registration_mode === 'manual_roster'
         ? 'manual_roster'
         : 'app_team';
 

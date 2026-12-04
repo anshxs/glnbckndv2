@@ -5,3 +5,7 @@ alter table public.tournament_entry_members
 
 create index if not exists idx_tournament_entry_members_entry_status
   on public.tournament_entry_members (entry_id, approval_status);
+
+alter table public.tournaments
+  add column if not exists registration_mode text not null default 'app_team'
+    check (registration_mode in ('app_team', 'manual_roster'));
