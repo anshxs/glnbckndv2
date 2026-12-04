@@ -46,7 +46,7 @@ export async function getCreatorProgramStatus(
         .eq('moderation_status', 'approved'),
       supabaseAdmin
         .from('sensitive_userdata')
-        .select('is_bluetick')
+        .select('is_creator, is_bluetick')
         .eq('id', userId)
         .maybeSingle(),
       supabaseAdmin
@@ -87,9 +87,9 @@ export async function getCreatorProgramStatus(
       ? (applicationRes.data as CreatorApplicationRecord)
       : null;
 
-  const isBluetick = Boolean(profileRes.data?.is_bluetick);
+  const isCreatorFlag = Boolean(profileRes.data?.is_creator);
   const applicationStatus = application?.status ?? null;
-  const isEnrolled = isBluetick || applicationStatus === 'approved';
+  const isEnrolled = isCreatorFlag || applicationStatus === 'approved';
   const isEligible =
     followersCount >= CREATOR_MIN_FOLLOWERS &&
     verifiedViews30d >= CREATOR_MIN_VERIFIED_VIEWS_30D;

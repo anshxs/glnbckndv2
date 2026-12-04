@@ -67,7 +67,11 @@ export async function POST(request: NextRequest) {
           .single(),
         supabaseAdmin
           .from('sensitive_userdata')
-          .update({ is_bluetick: true })
+          .update({
+            is_creator: true,
+            creator_joined_at: nowIso,
+            is_bluetick: true,
+          })
           .eq('id', auth.user.id),
       ]);
 
