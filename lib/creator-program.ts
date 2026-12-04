@@ -19,6 +19,7 @@ export type CreatorProgramStatusData = {
   isEnrolled: boolean;
   applicationStatus: string | null;
   appliedAt: string | null;
+  creatorJoinedAt: string | null;
 };
 
 /**
@@ -46,7 +47,7 @@ export async function getCreatorProgramStatus(
         .eq('moderation_status', 'approved'),
       supabaseAdmin
         .from('sensitive_userdata')
-        .select('is_creator, is_bluetick')
+        .select('is_creator, is_bluetick, creator_joined_at')
         .eq('id', userId)
         .maybeSingle(),
       supabaseAdmin
@@ -103,5 +104,9 @@ export async function getCreatorProgramStatus(
     isEnrolled,
     applicationStatus: isEnrolled ? 'approved' : applicationStatus,
     appliedAt: application?.created_at ?? null,
+    creatorJoinedAt:
+      (profileRes.data?.creator_joined_at as string | null | undefined) ??
+      application?.reviewed_at ??
+      null,
   };
 }
