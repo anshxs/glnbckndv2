@@ -23,33 +23,36 @@ export async function GET(req: NextRequest, context: RouteContext) {
 
     const user = await getAuthenticatedUser(req);
 
-    // Fetch tournament with game details and linked organization
-    const { data: tournament, error: tournamentError } = await supabaseAdmin
-      .from('tournaments')
-      .select(
-        `
+    // Fetch tournament, stages, and user participation in parallel
+    const [tournamentRes, stagesRes, userPartInfo] = await Promise.all([
+      supabaseAdmin
+        .from('tournaments')
+        .select(
+          `
         *,
         game:games(id, name, icon_url, slug),
         organiser:organizations(id, name, slug, description, logo_url, banner_url, contact, support_contact, discord_url, instagram_url, youtube_url, website_url, is_verified, created_at)
       `
-      )
-      .eq('id', id)
-      .single();
+        )
+        .eq('id', id)
+        .single(),
+      supabaseAdmin
+        .from('tournament_stages')
+        .select('id, stage_number, stage_name, stage_type, status, group_size, groups_count, qualification_count, starts_at, ends_at')
+        .eq('tournament_id', id)
+        .order('stage_number', { ascending: true }),
+      user ? getUserTournamentParticipation(user.id, [id]) : Promise.resolve(null),
+    ]);
+
+    const { data: tournament, error: tournamentError } = tournamentRes;
+    const stages = stagesRes.data;
 
     if (tournamentError || !tournament) {
       return jsonNotFound('Tournament not found');
     }
 
-    // Authenticated user participation info (as captain OR as teammate)
-    let isRegistered = false;
-    let isWinner = false;
-    let userPartInfo: any = null;
-
-    if (user) {
-      userPartInfo = await getUserTournamentParticipation(user.id, [id]);
-      isRegistered = userPartInfo.participatedTourneyIds.has(id);
-      isWinner = userPartInfo.wonTourneyIds.has(id);
-    }
+    const isRegistered = userPartInfo ? userPartInfo.participatedTourneyIds.has(id) : false;
+    const isWinner = userPartInfo ? userPartInfo.wonTourneyIds.has(id) : false;
 
     // Business Visibility Rules:
     // 1. "if payout status paid, hide from everyone"
@@ -58,13 +61,6 @@ export async function GET(req: NextRequest, context: RouteContext) {
     if (!canUserViewTournament(tournament, isRegistered, isWinner)) {
       return jsonNotFound('This tournament is no longer available.');
     }
-
-    // Fetch tournament stages roadmap summary
-    const { data: stages } = await supabaseAdmin
-      .from('tournament_stages')
-      .select('id, stage_number, stage_name, stage_type, status, group_size, groups_count, qualification_count, starts_at, ends_at')
-      .eq('tournament_id', id)
-      .order('stage_number', { ascending: true });
 
     let userStatus = {
       is_registered: isRegistered,
@@ -77,53 +73,43 @@ export async function GET(req: NextRequest, context: RouteContext) {
     };
 
     if (user && isRegistered) {
-      // 1. Locate participant record (direct captain or team record)
-      let participant = userPartInfo?.userParticipantsByTourney?.get(id) || null;
-      if (!participant) {
-        const { data: directPart } = await supabaseAdmin
-          .from('tournament_participants')
+      // 1 & 2. Locate participant, captain entry, and roster membership in parallel
+      const existingPart = userPartInfo?.userParticipantsByTourney?.get(id) || null;
+      const [directPartRes, captainEntryRes, membershipRes] = await Promise.all([
+        existingPart
+          ? Promise.resolve({ data: existingPart })
+          : supabaseAdmin
+              .from('tournament_participants')
+              .select('*')
+              .eq('tournament_id', id)
+              .eq('participant_id', user.id)
+              .maybeSingle(),
+        supabaseAdmin
+          .from('tournament_entries')
           .select('*')
           .eq('tournament_id', id)
-          .eq('participant_id', user.id)
-          .maybeSingle();
-        participant = directPart;
-      }
-
-      // 2. Locate entry record (where user is captain OR roster member)
-      let entry: any = null;
-
-      // Check if user is captain of an entry
-      const { data: captainEntry } = await supabaseAdmin
-        .from('tournament_entries')
-        .select('*')
-        .eq('tournament_id', id)
-        .eq('captain_id', user.id)
-        .maybeSingle();
-
-      if (captainEntry) {
-        entry = captainEntry;
-      } else {
-        // If not captain, check if user is a roster member of any entry in this tournament
-        const { data: membership } = await supabaseAdmin
+          .eq('captain_id', user.id)
+          .maybeSingle(),
+        supabaseAdmin
           .from('tournament_entry_members')
           .select('entry_id, role, tournament_entries!inner(*)')
           .eq('user_id', user.id)
           .eq('tournament_entries.tournament_id', id)
-          .maybeSingle();
+          .maybeSingle(),
+      ]);
 
-        if (membership && membership.tournament_entries) {
-          entry = membership.tournament_entries as any;
-        } else {
-          // Check userEntriesByTourney
-          const entryIds = userPartInfo?.userEntriesByTourney?.get(id) || [];
-          if (entryIds.length > 0) {
-            const { data: fallbackEntry } = await supabaseAdmin
-              .from('tournament_entries')
-              .select('*')
-              .eq('id', entryIds[0])
-              .maybeSingle();
-            entry = fallbackEntry;
-          }
+      let participant = directPartRes.data;
+      let entry: any = captainEntryRes.data || membershipRes.data?.tournament_entries || null;
+
+      if (!entry) {
+        const entryIds = userPartInfo?.userEntriesByTourney?.get(id) || [];
+        if (entryIds.length > 0) {
+          const { data: fallbackEntry } = await supabaseAdmin
+            .from('tournament_entries')
+            .select('*')
+            .eq('id', entryIds[0])
+            .maybeSingle();
+          entry = fallbackEntry;
         }
       }
 
@@ -143,36 +129,37 @@ export async function GET(req: NextRequest, context: RouteContext) {
       if (entry) {
         userStatus.entry = entry;
 
-        // Fetch team members
-        const { data: members } = await supabaseAdmin
-          .from('tournament_entry_members')
-          .select('id, user_id, role, joined_at')
-          .eq('entry_id', entry.id);
-
-        userStatus.entry_members = members || [];
-
-        // 3. Check current group assignment
-        const { data: groupEntry } = await supabaseAdmin
-          .from('tournament_group_entries')
-          .select(`
-            id,
-            slot_number,
-            seed,
-            status,
-            group:tournament_groups(
+        // Fetch team members & current group assignment in parallel
+        const [membersRes, groupEntryRes] = await Promise.all([
+          supabaseAdmin
+            .from('tournament_entry_members')
+            .select('id, user_id, role, joined_at')
+            .eq('entry_id', entry.id),
+          supabaseAdmin
+            .from('tournament_group_entries')
+            .select(`
               id,
-              stage_id,
-              group_number,
-              group_name,
+              slot_number,
+              seed,
               status,
-              scheduled_at,
-              stage:tournament_stages(id, stage_name, stage_number)
-            )
-          `)
-          .eq('entry_id', entry.id)
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
+              group:tournament_groups(
+                id,
+                stage_id,
+                group_number,
+                group_name,
+                status,
+                scheduled_at,
+                stage:tournament_stages(id, stage_name, stage_number)
+              )
+            `)
+            .eq('entry_id', entry.id)
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle(),
+        ]);
+
+        userStatus.entry_members = membersRes.data || [];
+        const groupEntry = groupEntryRes.data;
 
         if (groupEntry && groupEntry.group) {
           userStatus.current_group = {
