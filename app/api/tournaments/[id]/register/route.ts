@@ -3,6 +3,10 @@ import { supabaseAdmin } from '@/lib/supabase';
 import { requireAuth } from '@/lib/auth';
 import { jsonSuccess, jsonError, jsonUnauthorized, jsonNotFound } from '@/lib/api-response';
 import { RegisterTournamentInput } from '@/lib/tournament-types';
+import {
+  finalizeTournamentEntryRegistration,
+  sendTeamInviteNotifications,
+} from '@/lib/tournament-registration';
 
 interface RouteContext {
   params: Promise<{ id: string }>;
@@ -263,6 +267,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
       return jsonError('Failed to record tournament registration.', 500, partError?.message);
     }
 
+    const otherMemberIds = validatedTeamMembers
+      .map((m) => m.user_id)
+      .filter((uid) => uid && uid !== authUser.id);
+    const requiresTeamApproval = !isSolo && otherMemberIds.length > 0;
+    const nowIso = new Date().toISOString();
+
     // 7. Create Tournament Entry row
     const { data: entry, error: entryError } = await supabaseAdmin
       .from('tournament_entries')
@@ -271,7 +281,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
         entry_name: entryName,
         entry_type: isSolo ? 'player' : 'team',
         captain_id: authUser.id,
-        status: 'registered',
+        status: requiresTeamApproval ? 'pending_approval' : 'registered',
         entry_source: 'registration',
         metadata: body.metadata || {},
       })
@@ -288,226 +298,60 @@ export async function POST(req: NextRequest, context: RouteContext) {
       entry_id: entry.id,
       user_id: m.user_id,
       role: m.role || 'player',
+      approval_status:
+        !requiresTeamApproval || m.user_id === authUser.id
+          ? 'approved'
+          : 'pending',
+      responded_at:
+        !requiresTeamApproval || m.user_id === authUser.id ? nowIso : null,
     }));
 
     await supabaseAdmin
       .from('tournament_entry_members')
       .insert(membersToInsert);
 
-    // 9. Auto-assign Entry to Stage 1 Group (fill sequentially, admin manages later advancements)
-    let assignedGroup: any = null;
-    let assignedSlot: number | null = null;
-
-    try {
-      // Find Stage 1 for this tournament
-      const { data: stage1 } = await supabaseAdmin
-        .from('tournament_stages')
-        .select('id, stage_number, stage_name, group_size, groups_count')
-        .eq('tournament_id', id)
-        .order('stage_number', { ascending: true })
-        .limit(1)
+    if (requiresTeamApproval) {
+      const { data: captainProfile } = await supabaseAdmin
+        .from('sensitive_userdata')
+        .select('name, username')
+        .eq('id', authUser.id)
         .maybeSingle();
 
-      if (stage1) {
-        // Find all groups in stage 1 ordered by group_number
-        const { data: groups } = await supabaseAdmin
-          .from('tournament_groups')
-          .select('id, group_number, group_name, max_entries, status')
-          .eq('stage_id', stage1.id)
-          .order('group_number', { ascending: true });
+      const captainName =
+        captainProfile?.username || captainProfile?.name || 'Captain';
 
-        if (groups && groups.length > 0) {
-          const groupIds = groups.map((g) => g.id);
+      await sendTeamInviteNotifications({
+        tournamentId: id,
+        tournamentName: tournament.tournament_name || 'Tournament',
+        entryId: entry.id,
+        teamName: entryName,
+        captainId: authUser.id,
+        captainName,
+        recipientUserIds: otherMemberIds,
+      });
 
-          // 1. Fetch room credentials to identify groups that have already started or had creds issued
-          const { data: groupRooms } = await supabaseAdmin
-            .from('tournament_group_rooms')
-            .select('group_id, room_id, room_password, status, available_at')
-            .in('group_id', groupIds);
-
-          // 2. Fetch results to identify groups that have already played / have scores recorded
-          const { data: existingGroupResults } = await supabaseAdmin
-            .from('tournament_group_results')
-            .select('group_id')
-            .in('group_id', groupIds);
-
-          // Identify locked groups (started playing or room creds already given)
-          const lockedGroupIds = new Set<string>();
-
-          for (const gr of groupRooms || []) {
-            const hasRoomId = Boolean(gr.room_id && gr.room_id.trim() !== '');
-            const hasRoomPass = Boolean(gr.room_password && gr.room_password.trim() !== '');
-            const isRoomActiveOrStarted =
-              gr.status === 'active' ||
-              gr.status === 'in_progress' ||
-              gr.status === 'completed';
-
-            if (hasRoomId || hasRoomPass || isRoomActiveOrStarted) {
-              lockedGroupIds.add(gr.group_id);
-            }
-          }
-
-          for (const res of existingGroupResults || []) {
-            if (res.group_id) {
-              lockedGroupIds.add(res.group_id);
-            }
-          }
-
-          for (const g of groups) {
-            if (
-              g.status === 'in_progress' ||
-              g.status === 'ongoing' ||
-              g.status === 'completed'
-            ) {
-              lockedGroupIds.add(g.id);
-            }
-          }
-
-          // Count current entries for each group
-          const { data: existingGroupEntries } = await supabaseAdmin
-            .from('tournament_group_entries')
-            .select('group_id, slot_number')
-            .in('group_id', groupIds);
-
-          const groupEntryCounts = new Map<string, number>();
-          const groupUsedSlots = new Map<string, Set<number>>();
-
-          for (const ge of existingGroupEntries || []) {
-            groupEntryCounts.set(ge.group_id, (groupEntryCounts.get(ge.group_id) || 0) + 1);
-            if (!groupUsedSlots.has(ge.group_id)) {
-              groupUsedSlots.set(ge.group_id, new Set<number>());
-            }
-            if (ge.slot_number != null) {
-              groupUsedSlots.get(ge.group_id)!.add(ge.slot_number);
-            }
-          }
-
-          // Filter out groups that have already started playing or room creds are given
-          const eligibleGroups = groups.filter((g) => !lockedGroupIds.has(g.id));
-
-          // Pick the first unlocked group with available capacity (fill up sequentially)
-          let targetGroup = eligibleGroups.find((g) => {
-            const count = groupEntryCounts.get(g.id) || 0;
-            const max = g.max_entries || stage1.group_size || 12;
-            return count < max;
-          });
-
-          // If all unlocked groups are full (or all existing groups are locked), create the next group in Stage 1!
-          if (!targetGroup) {
-            const nextGroupNumber =
-              (groups.length > 0 ? Math.max(...groups.map((g) => g.group_number || 0)) : 0) + 1;
-            const nextLetter = String.fromCharCode(65 + ((nextGroupNumber - 1) % 26));
-            const nextGroupName = `Group ${nextLetter}${
-              nextGroupNumber > 26 ? `-${Math.ceil(nextGroupNumber / 26)}` : ''
-            }`;
-
-            const { data: newGroup, error: newGroupErr } = await supabaseAdmin
-              .from('tournament_groups')
-              .insert({
-                stage_id: stage1.id,
-                group_number: nextGroupNumber,
-                group_name: nextGroupName,
-                max_entries: stage1.group_size || 12,
-                status: 'pending',
-              })
-              .select()
-              .single();
-
-            if (!newGroupErr && newGroup) {
-              // Create pending room for new group
-              await supabaseAdmin.from('tournament_group_rooms').insert({
-                group_id: newGroup.id,
-                room_id: '',
-                room_password: '',
-                status: 'pending',
-              });
-
-              // Create chat for new group
-              await supabaseAdmin.from('tournament_group_chats').insert({
-                group_id: newGroup.id,
-                chat_name: `${stage1.stage_name} - ${nextGroupName}`,
-                status: 'active',
-              });
-
-              targetGroup = newGroup;
-            } else if (eligibleGroups.length > 0) {
-              // Fallback to unlocked group with least entries
-              targetGroup = [...eligibleGroups].sort((a, b) => {
-                const countA = groupEntryCounts.get(a.id) || 0;
-                const countB = groupEntryCounts.get(b.id) || 0;
-                return countA - countB;
-              })[0];
-            }
-          }
-
-          if (targetGroup) {
-            // Determine next available slot number
-            const used = groupUsedSlots.get(targetGroup.id) || new Set<number>();
-            let nextSlot = 1;
-            while (used.has(nextSlot)) {
-              nextSlot++;
-            }
-
-            const { data: createdGroupEntry } = await supabaseAdmin
-              .from('tournament_group_entries')
-              .insert({
-                group_id: targetGroup.id,
-                entry_id: entry.id,
-                slot_number: nextSlot,
-                status: 'assigned',
-                assignment_source: 'random',
-              })
-              .select()
-              .single();
-
-            if (createdGroupEntry) {
-              assignedGroup = targetGroup;
-              assignedSlot = nextSlot;
-
-              // Ensure group chat exists and enroll registering members
-              let { data: chat } = await supabaseAdmin
-                .from('tournament_group_chats')
-                .select('id')
-                .eq('group_id', targetGroup.id)
-                .maybeSingle();
-
-              if (!chat) {
-                const { data: newChat } = await supabaseAdmin
-                  .from('tournament_group_chats')
-                  .insert({
-                    group_id: targetGroup.id,
-                    chat_name: `${targetGroup.group_name} Lobby Chat`,
-                    status: 'active',
-                  })
-                  .select('id')
-                  .maybeSingle();
-                chat = newChat;
-              }
-
-              if (chat) {
-                const chatMembersToInsert = validatedTeamMembers.map((m) => ({
-                  chat_id: chat!.id,
-                  user_id: m.user_id,
-                  role: m.role === 'captain' ? 'host' : 'participant',
-                }));
-
-                await supabaseAdmin
-                  .from('tournament_group_chat_members')
-                  .upsert(chatMembersToInsert, { onConflict: 'chat_id,user_id' });
-              }
-            }
-          }
-        }
-      }
-    } catch (assignErr) {
-      console.error('[Stage 1 Group Auto-Assignment Error]:', assignErr);
+      return jsonSuccess(
+        {
+          message:
+            'Team registration request sent! All teammates must accept to confirm registration.',
+          pending_approval: true,
+          participant,
+          entry,
+          slot_number: null,
+          group: null,
+        },
+        201
+      );
     }
 
-    // 10. Decrement slots left
-    await supabaseAdmin
-      .from('tournaments')
-      .update({ slotsleft: Math.max(0, tournament.slotsleft - 1) })
-      .eq('id', id);
+    // 9 & 10. Finalize Stage 1 Group Assignment + decrement slotsleft
+    const { assignedGroup, assignedSlot } =
+      await finalizeTournamentEntryRegistration({
+        tournamentId: id,
+        entryId: entry.id,
+        teamMembers: validatedTeamMembers,
+        currentSlotsLeft: tournament.slotsleft,
+      });
 
     // 11. Dispatch Notifications (Push & In-App user_notifications)
     try {

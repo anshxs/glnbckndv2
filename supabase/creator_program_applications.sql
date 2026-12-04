@@ -119,10 +119,16 @@ begin
 
     if v_inserted_id is not null then
       if v_gems > 0 then
-        insert into public.wallets (user_id, balance)
-        values (v_creator.id, v_gems)
-        on conflict (user_id) do update
-          set balance = coalesce(public.wallets.balance, 0) + excluded.balance;
+        update public.wallets
+        set
+          balance = coalesce(balance, 0) + v_gems,
+          last_updated = now()
+        where user_id = v_creator.id;
+
+        if not found then
+          insert into public.wallets (user_id, balance, last_updated)
+          values (v_creator.id, v_gems, now());
+        end if;
       end if;
 
       update public.sensitive_userdata

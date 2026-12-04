@@ -133,7 +133,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
         const [membersRes, groupEntryRes] = await Promise.all([
           supabaseAdmin
             .from('tournament_entry_members')
-            .select('id, user_id, role, joined_at')
+            .select('id, user_id, role, approval_status, responded_at, joined_at')
             .eq('entry_id', entry.id),
           supabaseAdmin
             .from('tournament_group_entries')
