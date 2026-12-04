@@ -29,6 +29,17 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (
+      data &&
+      typeof data === 'object' &&
+      'referrals' in data &&
+      Array.isArray((data as { referrals?: unknown[] }).referrals)
+    ) {
+      (data as { referrals: unknown[] }).referrals = (
+        data as { referrals: unknown[] }
+      ).referrals.slice(0, 20);
+    }
+
     return NextResponse.json({
       apiVersion: 'v2',
       authenticated: true,
