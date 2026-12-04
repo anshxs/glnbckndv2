@@ -240,6 +240,26 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
     return jsonForbidden('You do not own this organization.');
   }
 
+  // Unlink or remove dependent records so foreign keys never block deletion
+  await Promise.all([
+    supabaseAdmin
+      .from('tournaments')
+      .update({ organiser_id: null })
+      .eq('organiser_id', id),
+    supabaseAdmin
+      .from('sparks_videos')
+      .update({ organization_id: null })
+      .eq('organization_id', id),
+    supabaseAdmin
+      .from('organization_members')
+      .delete()
+      .eq('organization_id', id),
+    supabaseAdmin
+      .from('organization_posts')
+      .delete()
+      .eq('organization_id', id),
+  ]);
+
   const { error: deleteErr } = await supabaseAdmin
     .from('organizations')
     .delete()
