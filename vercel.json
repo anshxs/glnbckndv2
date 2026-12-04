@@ -1,8 +1,0 @@
-{
-  "crons": [
-    {
-      "path": "/api/cron/creator-revenue",
-      "schedule": "30 18 * * *"
-    }
-  ]
-}
