@@ -50,16 +50,26 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { data: inserted, error: insertError } = await supabaseAdmin
-      .from('creator_program_applications')
-      .insert({
-        user_id: auth.user.id,
-        followers_count: status.followersCount,
-        verified_views_30d: status.verifiedViews30d,
-        status: 'pending',
-      })
-      .select('id, status, created_at')
-      .single();
+    const nowIso = new Date().toISOString();
+
+    const [{ data: inserted, error: insertError }, { error: badgeError }] =
+      await Promise.all([
+        supabaseAdmin
+          .from('creator_program_applications')
+          .insert({
+            user_id: auth.user.id,
+            followers_count: status.followersCount,
+            verified_views_30d: status.verifiedViews30d,
+            status: 'approved',
+            reviewed_at: nowIso,
+          })
+          .select('id, status, created_at')
+          .single(),
+        supabaseAdmin
+          .from('sensitive_userdata')
+          .update({ is_bluetick: true })
+          .eq('id', auth.user.id),
+      ]);
 
     if (insertError) {
       return NextResponse.json(
@@ -71,11 +81,22 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (badgeError) {
+      return NextResponse.json(
+        {
+          error: 'Badge activation failed',
+          message: badgeError.message,
+        },
+        { status: 400 },
+      );
+    }
+
     return NextResponse.json({
       apiVersion: 'v2',
       authenticated: true,
       data: {
         ...status,
+        isEnrolled: true,
         applicationStatus: inserted.status,
         appliedAt: inserted.created_at,
       },
