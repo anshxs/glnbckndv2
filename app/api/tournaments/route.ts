@@ -54,6 +54,7 @@ export async function GET(req: NextRequest) {
         description,
         categories,
         type,
+        registration_mode,
         maptype,
         totalslots,
         slotsleft,

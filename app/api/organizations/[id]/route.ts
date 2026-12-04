@@ -58,6 +58,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
         description,
         categories,
         type,
+        registration_mode,
         maptype,
         totalslots,
         slotsleft,
