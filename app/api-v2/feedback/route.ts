@@ -30,6 +30,29 @@ function cleanText(value: unknown, maxLength: number) {
   return text.length > maxLength ? text.slice(0, maxLength) : text;
 }
 
+export async function GET(request: NextRequest) {
+  const maintenance = await blockApiV2IfMaintenance();
+  if (maintenance) return maintenance;
+
+  const auth = await requireApiV2Auth(request);
+  if (auth.response) return auth.response;
+
+  const { data, error } = await supabaseAdmin
+    .from('user_feedback')
+    .select('*')
+    .eq('user_id', auth.user.id)
+    .order('created_at', { ascending: false });
+
+  if (error) {
+    return NextResponse.json(
+      { error: 'Failed to load feedback', message: error.message },
+      { status: 500 },
+    );
+  }
+
+  return NextResponse.json({ ok: true, data: data ?? [] });
+}
+
 export async function POST(request: NextRequest) {
   try {
     const auth = await requireApiV2Auth(request);

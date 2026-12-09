@@ -1,0 +1,77 @@
+import { NextRequest, NextResponse } from 'next/server';
+
+import {
+  blockApiV2IfMaintenance,
+  requireApiV2Auth,
+} from '@/lib/api-v2-guards';
+import { supabaseAdmin } from '@/lib/supabase';
+
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+
+export async function GET(request: NextRequest) {
+  const maintenance = await blockApiV2IfMaintenance();
+  if (maintenance) return maintenance;
+
+  const auth = await requireApiV2Auth(request);
+  if (auth.response) return auth.response;
+
+  const currentUserId = auth.user.id;
+  const selectCols =
+    'id, username, name, avatarurl, rank, earnings, is_bluetick, is_redtick, primary_game:games!sensitive_userdata_primary_game_id_fkey(icon_url)';
+
+  const { data: rawUsers, error } = await supabaseAdmin
+    .from('sensitive_userdata')
+    .select(selectCols)
+    .neq('username', 'glenn')
+    .order('rank', { ascending: true })
+    .limit(100);
+
+  if (error) {
+    return NextResponse.json(
+      { error: 'Failed to load leaderboard', message: error.message },
+      { status: 500 },
+    );
+  }
+
+  const users = (rawUsers ?? []).filter(
+    (u) => String(u.username ?? '').trim().toLowerCase() !== 'glenn',
+  );
+
+  let currentUserData: Record<string, unknown> | null = null;
+  let currentUserPosition: number | null = null;
+
+  const idx = users.findIndex((u) => u.id === currentUserId);
+  if (idx !== -1) {
+    currentUserData = users[idx] as Record<string, unknown>;
+    currentUserPosition = idx + 1;
+  } else {
+    const { data: userData } = await supabaseAdmin
+      .from('sensitive_userdata')
+      .select(selectCols)
+      .eq('id', currentUserId)
+      .neq('username', 'glenn')
+      .maybeSingle();
+
+    if (userData) {
+      currentUserData = userData as Record<string, unknown>;
+      if (typeof userData.rank === 'number' && userData.rank > 0) {
+        const { count } = await supabaseAdmin
+          .from('sensitive_userdata')
+          .select('id', { count: 'exact', head: true })
+          .neq('username', 'glenn')
+          .lt('rank', userData.rank);
+        currentUserPosition = (count ?? 0) + 1;
+      }
+    }
+  }
+
+  return NextResponse.json({
+    ok: true,
+    data: {
+      users,
+      currentUserData,
+      currentUserPosition,
+    },
+  });
+}
