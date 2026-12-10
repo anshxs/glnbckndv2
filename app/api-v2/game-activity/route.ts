@@ -10,8 +10,14 @@ import { supabaseAdmin } from '@/lib/supabase';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-const STREAK_MIN_SECONDS = 15 * 60; // 15 minutes per day to maintain streak
+const STREAK_MIN_SECONDS = 15 * 60;
 const BADGE_MILESTONES = [7, 30, 60, 100];
+
+interface GameBreakdownEntry {
+  gameName: string;
+  gameIconUrl?: string | null;
+  seconds: number;
+}
 
 function toDateKey(d: Date): string {
   return d.toISOString().slice(0, 10);
@@ -35,13 +41,13 @@ export async function GET(request: NextRequest) {
     searchParams.get('today')?.trim().slice(0, 10) || toDateKey(new Date());
 
   const { data: rows, error } = await supabaseAdmin
-    .from('game_activity_sessions')
+    .from('game_activity_daily')
     .select(
-      'id, game_id, game_name, game_icon_url, source, duration_seconds, started_at, ended_at, activity_date',
+      'activity_date, total_seconds, session_count, longest_session_seconds, games_breakdown',
     )
     .eq('user_id', auth.user.id)
-    .order('ended_at', { ascending: false })
-    .limit(1000);
+    .order('activity_date', { ascending: false })
+    .limit(365);
 
   if (error) {
     return NextResponse.json(
@@ -50,7 +56,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const sessions = rows ?? [];
+  const days = rows ?? [];
   const dailySeconds = new Map<string, number>();
   const gameTotals = new Map<
     string,
@@ -60,41 +66,51 @@ export async function GET(request: NextRequest) {
   let todaySeconds = 0;
   let todaySessions = 0;
   let totalSeconds = 0;
+  let totalSessions = 0;
   let longestSessionSeconds = 0;
 
-  for (const s of sessions) {
-    const dur = Math.max(0, Number(s.duration_seconds ?? 0));
-    const dateKey = String(s.activity_date ?? '').slice(0, 10);
+  for (const row of days) {
+    const dateKey = String(row.activity_date ?? '').slice(0, 10);
     if (!dateKey) continue;
+    const dur = Math.max(0, Number(row.total_seconds ?? 0));
+    const sessCount = Math.max(0, Number(row.session_count ?? 0));
+    const longest = Math.max(0, Number(row.longest_session_seconds ?? 0));
 
+    dailySeconds.set(dateKey, dur);
     totalSeconds += dur;
-    if (dur > longestSessionSeconds) longestSessionSeconds = dur;
-    dailySeconds.set(dateKey, (dailySeconds.get(dateKey) ?? 0) + dur);
+    totalSessions += sessCount;
+    if (longest > longestSessionSeconds) longestSessionSeconds = longest;
 
     if (dateKey === todayKey) {
-      todaySeconds += dur;
-      todaySessions += 1;
+      todaySeconds = dur;
+      todaySessions = sessCount;
     }
 
-    const gId = String(s.game_id ?? 'other');
-    const gName = String(s.game_name ?? 'Game');
-    const gIcon = s.game_icon_url ? String(s.game_icon_url) : null;
-    const prev = gameTotals.get(gId);
-    if (prev) {
-      prev.seconds += dur;
-    } else {
-      gameTotals.set(gId, {
-        gameId: gId,
-        gameName: gName,
-        gameIconUrl: gIcon,
-        seconds: dur,
-      });
+    const breakdown =
+      row.games_breakdown && typeof row.games_breakdown === 'object'
+        ? (row.games_breakdown as Record<string, GameBreakdownEntry>)
+        : {};
+    for (const [gId, info] of Object.entries(breakdown)) {
+      const gSec = Math.max(0, Number(info?.seconds ?? 0));
+      const gName = String(info?.gameName ?? 'Game');
+      const gIcon = info?.gameIconUrl ? String(info.gameIconUrl) : null;
+      const prev = gameTotals.get(gId);
+      if (prev) {
+        prev.seconds += gSec;
+      } else {
+        gameTotals.set(gId, {
+          gameId: gId,
+          gameName: gName,
+          gameIconUrl: gIcon,
+          seconds: gSec,
+        });
+      }
     }
   }
 
   // Current week Mon..Sun relative to todayKey
   const todayDt = new Date(`${todayKey}T00:00:00.000Z`);
-  const utcDay = todayDt.getUTCDay(); // 0=Sun..6=Sat
+  const utcDay = todayDt.getUTCDay();
   const diffToMon = utcDay === 0 ? -6 : 1 - utcDay;
   const mondayKey = addDays(todayKey, diffToMon);
   const weeklyDays: Array<{ date: string; label: string; seconds: number }> = [];
@@ -154,8 +170,7 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  // Monthly calendar for todayKey's month
-  const monthPrefix = todayKey.slice(0, 7); // YYYY-MM
+  const monthPrefix = todayKey.slice(0, 7);
   const monthlyCalendar: Record<string, number> = {};
   for (const [d, sec] of dailySeconds.entries()) {
     if (d.startsWith(monthPrefix)) {
@@ -170,9 +185,9 @@ export async function GET(request: NextRequest) {
       todaySessions,
       weeklySeconds,
       totalSeconds,
-      totalSessions: sessions.length,
+      totalSessions,
       avgSessionSeconds:
-        sessions.length > 0 ? Math.round(totalSeconds / sessions.length) : 0,
+        totalSessions > 0 ? Math.round(totalSeconds / totalSessions) : 0,
       longestSessionSeconds,
       currentStreak,
       longestStreak,
@@ -181,7 +196,6 @@ export async function GET(request: NextRequest) {
       mostPlayedGame,
       weeklyDays,
       monthlyCalendar,
-      recentSessions: sessions.slice(0, 15),
     },
   });
 }
@@ -194,16 +208,57 @@ export async function POST(request: NextRequest) {
   if (auth.response) return auth.response;
 
   const body = await readJsonBody<{
+    action?: string;
+    summaries?: Array<{
+      activityDate?: string;
+      totalSeconds?: number;
+      sessionCount?: number;
+      longestSessionSeconds?: number;
+      gamesBreakdown?: Record<string, GameBreakdownEntry>;
+    }>;
     gameId?: string;
     gameName?: string;
     gameIconUrl?: string;
-    source?: string;
     durationSeconds?: number;
-    startedAt?: string;
-    endedAt?: string;
     activityDate?: string;
   }>(request);
 
+  if (body.action === 'sync_daily' && Array.isArray(body.summaries)) {
+    const nowIso = new Date().toISOString();
+    const upserts = body.summaries
+      .map((s) => {
+        const dateKey = String(s.activityDate ?? '').trim().slice(0, 10);
+        if (!dateKey) return null;
+        return {
+          user_id: auth.user.id,
+          activity_date: dateKey,
+          total_seconds: Math.min(Math.max(0, Math.round(Number(s.totalSeconds ?? 0))), 86400),
+          session_count: Math.max(0, Math.round(Number(s.sessionCount ?? 0))),
+          longest_session_seconds: Math.min(
+            Math.max(0, Math.round(Number(s.longestSessionSeconds ?? 0))),
+            86400,
+          ),
+          games_breakdown: s.gamesBreakdown ?? {},
+          updated_at: nowIso,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    if (upserts.length > 0) {
+      const { error } = await supabaseAdmin
+        .from('game_activity_daily')
+        .upsert(upserts, { onConflict: 'user_id,activity_date' });
+      if (error) {
+        return NextResponse.json(
+          { error: 'Failed to sync daily summaries', message: error.message },
+          { status: 500 },
+        );
+      }
+    }
+    return NextResponse.json({ ok: true });
+  }
+
+  // Incremental log (manual / train / casual) -> merge into that day's summary row
   const durationSeconds = Math.round(Number(body.durationSeconds ?? 0));
   if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
     return NextResponse.json(
@@ -212,28 +267,54 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const endedAt = body.endedAt ? new Date(body.endedAt) : new Date();
-  const startedAt = body.startedAt
-    ? new Date(body.startedAt)
-    : new Date(endedAt.getTime() - durationSeconds * 1000);
   const activityDate =
-    body.activityDate?.trim().slice(0, 10) || toDateKey(endedAt);
+    body.activityDate?.trim().slice(0, 10) || toDateKey(new Date());
+  const gameId = String(body.gameId ?? 'other').trim() || 'other';
+  const gameName = String(body.gameName ?? 'Game').trim() || 'Game';
+  const gameIconUrl = body.gameIconUrl?.trim() || null;
 
-  const { error } = await supabaseAdmin.from('game_activity_sessions').insert({
-    user_id: auth.user.id,
-    game_id: String(body.gameId ?? 'other').trim() || 'other',
-    game_name: String(body.gameName ?? 'Game').trim() || 'Game',
-    game_icon_url: body.gameIconUrl?.trim() || null,
-    source: String(body.source ?? 'casual').trim() || 'casual',
-    duration_seconds: Math.min(durationSeconds, 86400),
-    started_at: startedAt.toISOString(),
-    ended_at: endedAt.toISOString(),
-    activity_date: activityDate,
-  });
+  const { data: existing } = await supabaseAdmin
+    .from('game_activity_daily')
+    .select(
+      'total_seconds, session_count, longest_session_seconds, games_breakdown',
+    )
+    .eq('user_id', auth.user.id)
+    .eq('activity_date', activityDate)
+    .maybeSingle();
+
+  const prevBreakdown =
+    existing?.games_breakdown && typeof existing.games_breakdown === 'object'
+      ? ({ ...existing.games_breakdown } as Record<string, GameBreakdownEntry>)
+      : {};
+  const prevGame = prevBreakdown[gameId];
+  prevBreakdown[gameId] = {
+    gameName,
+    gameIconUrl: gameIconUrl ?? prevGame?.gameIconUrl ?? null,
+    seconds: Math.max(0, Number(prevGame?.seconds ?? 0)) + durationSeconds,
+  };
+
+  const { error } = await supabaseAdmin.from('game_activity_daily').upsert(
+    {
+      user_id: auth.user.id,
+      activity_date: activityDate,
+      total_seconds: Math.min(
+        86400,
+        Math.max(0, Number(existing?.total_seconds ?? 0)) + durationSeconds,
+      ),
+      session_count: Math.max(0, Number(existing?.session_count ?? 0)) + 1,
+      longest_session_seconds: Math.max(
+        Math.max(0, Number(existing?.longest_session_seconds ?? 0)),
+        durationSeconds,
+      ),
+      games_breakdown: prevBreakdown,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'user_id,activity_date' },
+  );
 
   if (error) {
     return NextResponse.json(
-      { error: 'Failed to log game activity', message: error.message },
+      { error: 'Failed to update daily summary', message: error.message },
       { status: 500 },
     );
   }
