@@ -116,7 +116,7 @@ export async function GET(request: NextRequest) {
   const [meRes, followingRes] = await Promise.all([
     supabaseAdmin
       .from('sensitive_userdata')
-      .select('avatarurl')
+      .select('avatarurl, name, username')
       .eq('id', userId)
       .maybeSingle(),
     supabaseAdmin
@@ -156,6 +156,7 @@ export async function GET(request: NextRequest) {
     ok: true,
     data: {
       avatarUrl: meRes.data?.avatarurl ?? null,
+      displayName: meRes.data?.name ?? meRes.data?.username ?? null,
       stories: stories ?? [],
     },
   });
