@@ -97,7 +97,7 @@ export async function GET(request: NextRequest) {
     const { data, error } = await supabaseAdmin
       .from('sensitive_userdata')
       .select(
-        'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick, verified_badge',
+        'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick',
       )
       .limit(limit);
     if (error) {
@@ -116,7 +116,7 @@ export async function GET(request: NextRequest) {
   let query = supabaseAdmin
     .from('sensitive_userdata')
     .select(
-      'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick, verified_badge',
+      'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick',
     )
     .neq('id', auth.user.id);
 
