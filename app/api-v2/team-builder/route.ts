@@ -280,6 +280,7 @@ export async function POST(request: NextRequest) {
     roles?: string[];
     description?: string;
     links?: Array<{ label?: string; url?: string }>;
+    isActive?: boolean;
   }>(request);
 
   const action = body.action?.trim();
@@ -290,6 +291,7 @@ export async function POST(request: NextRequest) {
       : [];
     const description = String(body.description ?? '').trim();
     const links = normalizeLinks(body.links);
+    const isActive = body.isActive !== false;
 
     const { error } = await supabaseAdmin.from('team_builder_cards').upsert(
       {
@@ -297,7 +299,7 @@ export async function POST(request: NextRequest) {
         roles,
         description,
         links,
-        is_active: true,
+        is_active: isActive,
         updated_at: new Date().toISOString(),
       },
       { onConflict: 'user_id' },
