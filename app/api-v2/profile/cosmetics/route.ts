@@ -18,6 +18,42 @@ export async function GET(request: NextRequest) {
   if (auth.response) return auth.response;
 
   const { searchParams } = new URL(request.url);
+  if (searchParams.get('catalog') === '1') {
+    const { data: catalogRows, error: catalogError } = await supabaseAdmin
+      .from('profile_cosmetics_catalog')
+      .select('id, kind, name, overlay_url, colors, glow_color, accent_color, sort_order')
+      .eq('is_active', true)
+      .order('sort_order', { ascending: true })
+      .order('created_at', { ascending: true });
+
+    if (catalogError) {
+      return NextResponse.json(
+        { error: 'Failed to load cosmetics catalog', message: catalogError.message },
+        { status: 500 },
+      );
+    }
+
+    const frames = [];
+    const themes = [];
+    for (const row of catalogRows ?? []) {
+      const item = {
+        id: String(row.id),
+        name: String(row.name),
+        overlayUrl: row.overlay_url ? String(row.overlay_url) : null,
+        colors: Array.isArray(row.colors) ? row.colors.map(String) : [],
+        glowColor: row.glow_color ? String(row.glow_color) : null,
+        accentColor: row.accent_color ? String(row.accent_color) : null,
+      };
+      if (row.kind === 'theme') {
+        themes.push(item);
+      } else if (row.kind === 'frame') {
+        frames.push(item);
+      }
+    }
+
+    return NextResponse.json({ ok: true, data: { frames, themes } });
+  }
+
   const userIdsParam = searchParams.get('userIds')?.trim();
   const userIdParam = searchParams.get('userId')?.trim();
 
