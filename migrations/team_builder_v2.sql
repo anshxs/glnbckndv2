@@ -1,27 +1,57 @@
 -- Team Builder v2 migration:
--- 1. Add JSONB `team_links` column on `sensitive_userdata` for arbitrary social/video links.
--- 2. Ensure `team_builder_interactions` exists with `dismissed_until` for 30-day dismiss cooldown.
+-- Dedicated `team_builder_cards` table (only players who create their own public card)
+-- + `team_builder_interactions` table (30-day dismiss cooldown, save, message)
+-- Both tables protected by strict Row Level Security.
 
-ALTER TABLE public.sensitive_userdata
-  ADD COLUMN IF NOT EXISTS team_links jsonb NOT NULL DEFAULT '[]'::jsonb;
+CREATE TABLE IF NOT EXISTS public.team_builder_cards (
+  user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  roles text[] NOT NULL DEFAULT '{}'::text[],
+  description text NOT NULL DEFAULT '',
+  links jsonb NOT NULL DEFAULT '[]'::jsonb,
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
 
--- Backfill team_links from legacy Instagram/YouTube columns where empty
-UPDATE public.sensitive_userdata
-SET team_links = (
-  SELECT jsonb_agg(item)
-  FROM (
-    SELECT jsonb_build_object('label', 'Instagram', 'url', team_instagram_url) AS item
-    WHERE coalesce(trim(team_instagram_url), '') <> ''
-    UNION ALL
-    SELECT jsonb_build_object('label', 'YouTube', 'url', team_youtube_url) AS item
-    WHERE coalesce(trim(team_youtube_url), '') <> ''
-  ) sub
-)
-WHERE (team_links IS NULL OR team_links = '[]'::jsonb)
-  AND (
-    coalesce(trim(team_instagram_url), '') <> ''
-    OR coalesce(trim(team_youtube_url), '') <> ''
-  );
+CREATE INDEX IF NOT EXISTS idx_team_builder_cards_active_updated
+  ON public.team_builder_cards (is_active, updated_at DESC);
+
+ALTER TABLE public.team_builder_cards ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON public.team_builder_cards FROM anon;
+
+DROP POLICY IF EXISTS "team_builder_cards_select_authenticated"
+  ON public.team_builder_cards;
+CREATE POLICY "team_builder_cards_select_authenticated"
+  ON public.team_builder_cards
+  FOR SELECT
+  TO authenticated
+  USING (is_active = true OR auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "team_builder_cards_insert_own"
+  ON public.team_builder_cards;
+CREATE POLICY "team_builder_cards_insert_own"
+  ON public.team_builder_cards
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "team_builder_cards_update_own"
+  ON public.team_builder_cards;
+CREATE POLICY "team_builder_cards_update_own"
+  ON public.team_builder_cards
+  FOR UPDATE
+  TO authenticated
+  USING (auth.uid() = user_id)
+  WITH CHECK (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "team_builder_cards_delete_own"
+  ON public.team_builder_cards;
+CREATE POLICY "team_builder_cards_delete_own"
+  ON public.team_builder_cards
+  FOR DELETE
+  TO authenticated
+  USING (auth.uid() = user_id);
 
 CREATE TABLE IF NOT EXISTS public.team_builder_interactions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -39,7 +69,6 @@ ALTER TABLE public.team_builder_interactions
 CREATE INDEX IF NOT EXISTS idx_team_builder_interactions_actor_action
   ON public.team_builder_interactions (actor_id, action, dismissed_until);
 
--- Enable strict Row Level Security
 ALTER TABLE public.team_builder_interactions ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON public.team_builder_interactions FROM anon;

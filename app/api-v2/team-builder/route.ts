@@ -12,45 +12,12 @@ export const runtime = 'nodejs';
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
-const CARD_USER_COLS =
-  'id, username, name, avatarurl, is_bluetick, is_redtick, isonline, lastseen, primary_game_id, squad, team_roles, team_links, team_instagram_url, team_youtube_url, team_description';
+const USER_PUBLIC_COLS =
+  'id, username, name, avatarurl, is_bluetick, is_redtick, isonline, lastseen, primary_game_id, squad';
 
 interface TeamLink {
   label: string;
   url: string;
-}
-
-function normalizeLinks(rawLinks: unknown, ig?: unknown, yt?: unknown): TeamLink[] {
-  const result: TeamLink[] = [];
-  const seen = new Set<string>();
-
-  if (Array.isArray(rawLinks)) {
-    for (const item of rawLinks) {
-      if (!item || typeof item !== 'object') continue;
-      const obj = item as Record<string, unknown>;
-      const url = String(obj.url ?? '').trim();
-      if (!url) continue;
-      const label = String(obj.label ?? '').trim() || inferLabel(url);
-      if (!seen.has(url.toLowerCase())) {
-        seen.add(url.toLowerCase());
-        result.push({ label, url });
-      }
-    }
-  }
-
-  const igUrl = String(ig ?? '').trim();
-  if (igUrl && !seen.has(igUrl.toLowerCase())) {
-    seen.add(igUrl.toLowerCase());
-    result.push({ label: 'Instagram', url: igUrl });
-  }
-
-  const ytUrl = String(yt ?? '').trim();
-  if (ytUrl && !seen.has(ytUrl.toLowerCase())) {
-    seen.add(ytUrl.toLowerCase());
-    result.push({ label: 'YouTube', url: ytUrl });
-  }
-
-  return result;
 }
 
 function inferLabel(url: string): string {
@@ -63,6 +30,25 @@ function inferLabel(url: string): string {
   return 'Link';
 }
 
+function normalizeLinks(rawLinks: unknown): TeamLink[] {
+  const result: TeamLink[] = [];
+  const seen = new Set<string>();
+  if (!Array.isArray(rawLinks)) return result;
+
+  for (const item of rawLinks) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const url = String(obj.url ?? '').trim();
+    if (!url) continue;
+    const label = String(obj.label ?? '').trim() || inferLabel(url);
+    if (!seen.has(url.toLowerCase())) {
+      seen.add(url.toLowerCase());
+      result.push({ label, url });
+    }
+  }
+  return result;
+}
+
 export async function GET(request: NextRequest) {
   const maintenance = await blockApiV2IfMaintenance();
   if (maintenance) return maintenance;
@@ -73,13 +59,16 @@ export async function GET(request: NextRequest) {
   const userId = auth.user.id;
   const nowMs = Date.now();
 
-  const [meRes, followingRes, interactionsRes, candidatesRes, gamesRes] =
+  const [myCardRes, myUserRes, followingRes, interactionsRes, cardsRes, gamesRes] =
     await Promise.all([
       supabaseAdmin
+        .from('team_builder_cards')
+        .select('user_id, roles, description, links, is_active, updated_at')
+        .eq('user_id', userId)
+        .maybeSingle(),
+      supabaseAdmin
         .from('sensitive_userdata')
-        .select(
-          'id, username, name, avatarurl, is_bluetick, is_redtick, primary_game_id, squad, team_roles, team_links, team_instagram_url, team_youtube_url, team_description, team_builder_enabled',
-        )
+        .select(USER_PUBLIC_COLS)
         .eq('id', userId)
         .maybeSingle(),
       supabaseAdmin
@@ -92,9 +81,10 @@ export async function GET(request: NextRequest) {
         .or(`actor_id.eq.${userId},target_id.eq.${userId}`)
         .order('updated_at', { ascending: false }),
       supabaseAdmin
-        .from('sensitive_userdata')
-        .select(CARD_USER_COLS)
-        .eq('team_builder_enabled', true)
+        .from('team_builder_cards')
+        .select('user_id, roles, description, links, is_active, updated_at')
+        .eq('is_active', true)
+        .order('updated_at', { ascending: false })
         .limit(100),
       supabaseAdmin.from('games').select('id, name, icon_url, slug'),
     ]);
@@ -103,20 +93,6 @@ export async function GET(request: NextRequest) {
   for (const g of gamesRes.data ?? []) {
     if (g.id) gamesById.set(String(g.id), g as Record<string, unknown>);
   }
-
-  const enrichUser = (u: Record<string, unknown> | null) => {
-    if (!u) return null;
-    const gameId = u.primary_game_id ? String(u.primary_game_id) : null;
-    return {
-      ...u,
-      primary_game: gameId ? gamesById.get(gameId) ?? null : null,
-      team_links: normalizeLinks(
-        u.team_links,
-        u.team_instagram_url,
-        u.team_youtube_url,
-      ),
-    };
-  };
 
   const followedUserIds = (followingRes.data ?? [])
     .map((r) => r.following_id?.toString())
@@ -160,37 +136,77 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  const cardRows = cardsRes.data ?? [];
+  const cardByUserId = new Map<string, Record<string, unknown>>();
+  for (const c of cardRows) {
+    if (c.user_id) cardByUserId.set(String(c.user_id), c as Record<string, unknown>);
+  }
+
   const allLookupIds = Array.from(
-    new Set([...savedIds, ...dismissedIds, ...messageIds]),
-  );
+    new Set([
+      ...cardRows.map((c) => String(c.user_id)),
+      ...savedIds,
+      ...dismissedIds,
+      ...messageIds,
+    ]),
+  ).filter((id) => id && id !== userId);
+
   const usersById = new Map<string, Record<string, unknown>>();
   if (allLookupIds.length > 0) {
     const { data: lookupUsers } = await supabaseAdmin
       .from('sensitive_userdata')
-      .select(CARD_USER_COLS)
+      .select(USER_PUBLIC_COLS)
       .in('id', allLookupIds);
     for (const u of lookupUsers ?? []) {
-      if (u.id) {
-        const enriched = enrichUser(u as Record<string, unknown>);
-        if (enriched) usersById.set(String(u.id), enriched);
-      }
+      if (u.id) usersById.set(String(u.id), u as Record<string, unknown>);
     }
   }
 
+  const mergeCardWithUser = (
+    uid: string,
+    cardRow?: Record<string, unknown> | null,
+    userRow?: Record<string, unknown> | null,
+  ) => {
+    if (!userRow) return null;
+    const gameId = userRow.primary_game_id ? String(userRow.primary_game_id) : null;
+    return {
+      ...userRow,
+      id: uid,
+      primary_game: gameId ? gamesById.get(gameId) ?? null : null,
+      team_builder_enabled: cardRow ? cardRow.is_active === true : false,
+      team_roles: Array.isArray(cardRow?.roles) ? cardRow!.roles : [],
+      team_description: String(cardRow?.description ?? ''),
+      team_links: normalizeLinks(cardRow?.links),
+    };
+  };
+
   const mapOrdered = (ids: string[]) =>
     Array.from(new Set(ids))
-      .map((id) => usersById.get(id))
+      .map((id) =>
+        mergeCardWithUser(id, cardByUserId.get(id) ?? null, usersById.get(id) ?? null),
+      )
       .filter(Boolean);
 
-  const cards = (candidatesRes.data ?? [])
-    .filter((u) => u.id && u.id !== userId && !hiddenIds.has(String(u.id)))
-    .map((u) => enrichUser(u as Record<string, unknown>))
+  const cards = cardRows
+    .filter((c) => c.user_id && String(c.user_id) !== userId && !hiddenIds.has(String(c.user_id)))
+    .map((c) => {
+      const uid = String(c.user_id);
+      return mergeCardWithUser(
+        uid,
+        c as Record<string, unknown>,
+        usersById.get(uid) ?? null,
+      );
+    })
     .filter(Boolean);
 
   return NextResponse.json({
     ok: true,
     data: {
-      currentUser: enrichUser((meRes.data as Record<string, unknown>) ?? null),
+      currentUser: mergeCardWithUser(
+        userId,
+        (myCardRes.data as Record<string, unknown>) ?? null,
+        (myUserRes.data as Record<string, unknown>) ?? null,
+      ),
       followedUserIds,
       cards,
       savedUsers: mapOrdered(savedIds),
@@ -224,31 +240,21 @@ export async function POST(request: NextRequest) {
     const description = String(body.description ?? '').trim();
     const links = normalizeLinks(body.links);
 
-    const igLink =
-      links.find((l) => l.url.toLowerCase().includes('instagram.com'))?.url ??
-      null;
-    const ytLink =
-      links.find(
-        (l) =>
-          l.url.toLowerCase().includes('youtube.com') ||
-          l.url.toLowerCase().includes('youtu.be'),
-      )?.url ?? null;
-
-    const { error } = await supabaseAdmin
-      .from('sensitive_userdata')
-      .update({
-        team_builder_enabled: true,
-        team_roles: roles,
-        team_description: description,
-        team_links: links,
-        team_instagram_url: igLink,
-        team_youtube_url: ytLink,
-      })
-      .eq('id', auth.user.id);
+    const { error } = await supabaseAdmin.from('team_builder_cards').upsert(
+      {
+        user_id: auth.user.id,
+        roles,
+        description,
+        links,
+        is_active: true,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'user_id' },
+    );
 
     if (error) {
       return NextResponse.json(
-        { error: 'Failed to save Team Builder profile', message: error.message },
+        { error: 'Failed to save Team Builder card', message: error.message },
         { status: 500 },
       );
     }
