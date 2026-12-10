@@ -92,9 +92,6 @@ export async function POST(request: NextRequest) {
       is_notifications_enabled: true,
       updated_at: new Date().toISOString(),
     };
-    if (body.fcmToken?.trim()) {
-      upsertPayload.fcm_token = body.fcmToken.trim();
-    }
 
     const { error } = await supabaseAdmin
       .from('notifications')
