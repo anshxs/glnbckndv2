@@ -152,13 +152,63 @@ export async function GET(request: NextRequest) {
   ).filter((id) => id && id !== userId);
 
   const usersById = new Map<string, Record<string, unknown>>();
-  if (allLookupIds.length > 0) {
-    const { data: lookupUsers } = await supabaseAdmin
-      .from('sensitive_userdata')
-      .select(USER_PUBLIC_COLS)
-      .in('id', allLookupIds);
+  const ignByUserId = new Map<string, string>();
+  const profileLookupIds = Array.from(new Set([userId, ...allLookupIds]));
+  if (profileLookupIds.length > 0) {
+    const [{ data: lookupUsers }, { data: gameProfiles }] = await Promise.all([
+      allLookupIds.length > 0
+        ? supabaseAdmin
+            .from('sensitive_userdata')
+            .select(USER_PUBLIC_COLS)
+            .in('id', allLookupIds)
+        : Promise.resolve({ data: [] }),
+      supabaseAdmin
+        .from('user_game_profiles')
+        .select('user_id, game_id, player_name')
+        .in('user_id', profileLookupIds),
+    ]);
     for (const u of lookupUsers ?? []) {
       if (u.id) usersById.set(String(u.id), u as Record<string, unknown>);
+    }
+
+    const profilesByUser = new Map<
+      string,
+      Array<{ game_id?: string | null; player_name?: string | null }>
+    >();
+    for (const gp of gameProfiles ?? []) {
+      const uid = gp.user_id ? String(gp.user_id) : '';
+      if (!uid) continue;
+      const list = profilesByUser.get(uid) ?? [];
+      list.push(gp);
+      profilesByUser.set(uid, list);
+    }
+
+    const pickIgn = (uid: string, primaryGameId: string | null) => {
+      const list = profilesByUser.get(uid) ?? [];
+      const primaryMatch = primaryGameId
+        ? list.find(
+            (p) =>
+              String(p.game_id ?? '') === primaryGameId &&
+              String(p.player_name ?? '').trim().length > 0,
+          )
+        : undefined;
+      const anyMatch = list.find(
+        (p) => String(p.player_name ?? '').trim().length > 0,
+      );
+      const chosen = (primaryMatch ?? anyMatch)?.player_name?.toString().trim();
+      if (chosen) ignByUserId.set(uid, chosen);
+    };
+
+    if (myUserRes.data) {
+      pickIgn(
+        userId,
+        myUserRes.data.primary_game_id
+          ? String(myUserRes.data.primary_game_id)
+          : null,
+      );
+    }
+    for (const [uid, u] of usersById.entries()) {
+      pickIgn(uid, u.primary_game_id ? String(u.primary_game_id) : null);
     }
   }
 
@@ -173,6 +223,7 @@ export async function GET(request: NextRequest) {
       ...userRow,
       id: uid,
       primary_game: gameId ? gamesById.get(gameId) ?? null : null,
+      primary_ign: ignByUserId.get(uid) ?? null,
       team_builder_enabled: cardRow ? cardRow.is_active === true : false,
       team_roles: Array.isArray(cardRow?.roles) ? cardRow!.roles : [],
       team_description: String(cardRow?.description ?? ''),
