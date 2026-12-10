@@ -21,7 +21,7 @@ export async function GET(request: NextRequest) {
   if (searchParams.get('catalog') === '1') {
     const { data: catalogRows, error: catalogError } = await supabaseAdmin
       .from('profile_cosmetics_catalog')
-      .select('id, kind, name, overlay_url, colors, glow_color, accent_color, sort_order')
+      .select('id, kind, name, overlay_url, sort_order')
       .eq('is_active', true)
       .order('sort_order', { ascending: true })
       .order('created_at', { ascending: true });
@@ -40,9 +40,6 @@ export async function GET(request: NextRequest) {
         id: String(row.id),
         name: String(row.name),
         overlayUrl: row.overlay_url ? String(row.overlay_url) : null,
-        colors: Array.isArray(row.colors) ? row.colors.map(String) : [],
-        glowColor: row.glow_color ? String(row.glow_color) : null,
-        accentColor: row.accent_color ? String(row.accent_color) : null,
       };
       if (row.kind === 'theme') {
         themes.push(item);
