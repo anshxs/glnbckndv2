@@ -192,7 +192,6 @@ export async function POST(request: NextRequest) {
   if (body.action === 'create') {
     const storyType = body.storyType?.trim() || 'post';
     if (storyType === 'spark' && body.sparkId) {
-      const imageUrl = body.imageUrl?.trim();
       const sparkPayload: Record<string, unknown> = {
         user_id: auth.user.id,
         story_type: 'spark',
@@ -205,7 +204,6 @@ export async function POST(request: NextRequest) {
         media_rotation: body.media_rotation ?? 0,
         story_overlays: body.story_overlays ?? [],
       };
-      if (imageUrl) sparkPayload.image_url = imageUrl;
 
       const { error: sparkErr } = await supabaseAdmin
         .from('user_stories')
@@ -227,7 +225,6 @@ export async function POST(request: NextRequest) {
         media_rotation: body.media_rotation ?? 0,
         story_overlays: body.story_overlays ?? [],
       };
-      if (imageUrl) fallbackPayload.image_url = imageUrl;
       const { error: fbErr } = await supabaseAdmin
         .from('user_stories')
         .insert(fallbackPayload);
