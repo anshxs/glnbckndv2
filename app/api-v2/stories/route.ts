@@ -192,26 +192,37 @@ export async function POST(request: NextRequest) {
   if (body.action === 'create') {
     const storyType = body.storyType?.trim() || 'post';
     if (storyType === 'spark' && body.sparkId) {
+      const imageUrl = body.imageUrl?.trim();
+      const sparkPayload: Record<string, unknown> = {
+        user_id: auth.user.id,
+        story_type: 'spark',
+        spark_id: body.sparkId,
+        text_content: '',
+        gradient_colors: [],
+      };
+      if (imageUrl) sparkPayload.image_url = imageUrl;
+
       const { error: sparkErr } = await supabaseAdmin
         .from('user_stories')
-        .insert({
-          user_id: auth.user.id,
-          story_type: 'spark',
-          spark_id: body.sparkId,
-        });
+        .insert(sparkPayload);
       if (!sparkErr) {
         return NextResponse.json({ ok: true });
       }
+      console.warn('[api-v2/stories] spark insert failed, trying link fallback:', sparkErr.message);
+
       const fallbackPayload: Record<string, unknown> = {
         user_id: auth.user.id,
         story_type: 'link',
         link_url: `glenn://spark/${body.sparkId}`,
+        text_content: '',
+        gradient_colors: [],
       };
-      if (body.imageUrl?.trim()) fallbackPayload.image_url = body.imageUrl.trim();
+      if (imageUrl) fallbackPayload.image_url = imageUrl;
       const { error: fbErr } = await supabaseAdmin
         .from('user_stories')
         .insert(fallbackPayload);
       if (fbErr) {
+        console.error('[api-v2/stories] spark fallback insert failed:', fbErr.message);
         return NextResponse.json(
           { error: 'Failed to create story', message: fbErr.message },
           { status: 500 },
@@ -288,7 +299,7 @@ export async function POST(request: NextRequest) {
       sparkIds.length > 0
         ? supabaseAdmin
             .from('sparks_videos')
-            .select('id, user_id, caption, thumbnail_url')
+            .select('id, creator_id, caption, thumbnail_url')
             .in('id', sparkIds)
         : Promise.resolve({ data: [] }),
     ]);
@@ -304,8 +315,11 @@ export async function POST(request: NextRequest) {
     const sparksById: Record<string, unknown> = {};
     for (const s of sparksRes.data ?? []) {
       if (s.id) {
-        sparksById[String(s.id)] = s;
-        if (s.user_id) userIds.add(String(s.user_id));
+        sparksById[String(s.id)] = {
+          ...s,
+          user_id: s.creator_id ?? null,
+        };
+        if (s.creator_id) userIds.add(String(s.creator_id));
       }
     }
 
