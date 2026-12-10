@@ -75,6 +75,10 @@ export async function GET(request: NextRequest) {
 
   const days = rows ?? [];
   const dailySeconds = new Map<string, number>();
+  const dailyGames = new Map<
+    string,
+    Array<{ gameId: string; gameName: string; seconds: number }>
+  >();
   const gameTotals = new Map<
     string,
     { gameId: string; gameName: string; gameIconUrl: string | null; seconds: number }
@@ -107,9 +111,13 @@ export async function GET(request: NextRequest) {
       row.games_breakdown && typeof row.games_breakdown === 'object'
         ? (row.games_breakdown as Record<string, GameBreakdownEntry>)
         : {};
+    const dayGameList: Array<{ gameId: string; gameName: string; seconds: number }> = [];
     for (const [gId, info] of Object.entries(breakdown)) {
       const gSec = Math.max(0, Number(info?.seconds ?? 0));
       const gName = String(info?.gameName ?? 'Game');
+      if (gSec > 0) {
+        dayGameList.push({ gameId: gId, gameName: gName, seconds: gSec });
+      }
       const gIcon =
         (info?.gameIconUrl ? String(info.gameIconUrl) : null) ??
         gameIconByKey.get(gId) ??
@@ -129,6 +137,8 @@ export async function GET(request: NextRequest) {
         });
       }
     }
+    dayGameList.sort((a, b) => b.seconds - a.seconds);
+    dailyGames.set(dateKey, dayGameList);
   }
 
   // Current week Mon..Sun relative to todayKey
@@ -136,14 +146,24 @@ export async function GET(request: NextRequest) {
   const utcDay = todayDt.getUTCDay();
   const diffToMon = utcDay === 0 ? -6 : 1 - utcDay;
   const mondayKey = addDays(todayKey, diffToMon);
-  const weeklyDays: Array<{ date: string; label: string; seconds: number }> = [];
+  const weeklyDays: Array<{
+    date: string;
+    label: string;
+    seconds: number;
+    games: Array<{ gameId: string; gameName: string; seconds: number }>;
+  }> = [];
   const labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   let weeklySeconds = 0;
   for (let i = 0; i < 7; i++) {
     const dKey = addDays(mondayKey, i);
     const sec = dailySeconds.get(dKey) ?? 0;
     weeklySeconds += sec;
-    weeklyDays.push({ date: dKey, label: labels[i], seconds: sec });
+    weeklyDays.push({
+      date: dKey,
+      label: labels[i],
+      seconds: sec,
+      games: dailyGames.get(dKey) ?? [],
+    });
   }
 
   // Streaks (>= 15 mins per day)
