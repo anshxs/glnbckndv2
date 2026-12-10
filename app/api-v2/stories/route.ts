@@ -198,7 +198,12 @@ export async function POST(request: NextRequest) {
         story_type: 'spark',
         spark_id: body.sparkId,
         text_content: '',
-        gradient_colors: [],
+        gradient_colors: body.gradient_colors ?? [],
+        media_offset_x: body.media_offset_x ?? 0,
+        media_offset_y: body.media_offset_y ?? 0,
+        media_scale: body.media_scale ?? 1,
+        media_rotation: body.media_rotation ?? 0,
+        story_overlays: body.story_overlays ?? [],
       };
       if (imageUrl) sparkPayload.image_url = imageUrl;
 
@@ -215,7 +220,12 @@ export async function POST(request: NextRequest) {
         story_type: 'link',
         link_url: `glenn://spark/${body.sparkId}`,
         text_content: '',
-        gradient_colors: [],
+        gradient_colors: body.gradient_colors ?? [],
+        media_offset_x: body.media_offset_x ?? 0,
+        media_offset_y: body.media_offset_y ?? 0,
+        media_scale: body.media_scale ?? 1,
+        media_rotation: body.media_rotation ?? 0,
+        story_overlays: body.story_overlays ?? [],
       };
       if (imageUrl) fallbackPayload.image_url = imageUrl;
       const { error: fbErr } = await supabaseAdmin
@@ -299,7 +309,7 @@ export async function POST(request: NextRequest) {
       sparkIds.length > 0
         ? supabaseAdmin
             .from('sparks_videos')
-            .select('id, creator_id, caption, thumbnail_url')
+            .select('id, creator_id, caption, thumbnail_url, video_url')
             .in('id', sparkIds)
         : Promise.resolve({ data: [] }),
     ]);
