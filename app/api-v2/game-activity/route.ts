@@ -40,14 +40,31 @@ export async function GET(request: NextRequest) {
   const todayKey =
     searchParams.get('today')?.trim().slice(0, 10) || toDateKey(new Date());
 
-  const { data: rows, error } = await supabaseAdmin
-    .from('game_activity_daily')
-    .select(
-      'activity_date, total_seconds, session_count, longest_session_seconds, games_breakdown',
-    )
-    .eq('user_id', auth.user.id)
-    .order('activity_date', { ascending: false })
-    .limit(365);
+  const [{ data: rows, error }, { data: gamesRows }] = await Promise.all([
+    supabaseAdmin
+      .from('game_activity_daily')
+      .select(
+        'activity_date, total_seconds, session_count, longest_session_seconds, games_breakdown',
+      )
+      .eq('user_id', auth.user.id)
+      .order('activity_date', { ascending: false })
+      .limit(365),
+    supabaseAdmin
+      .from('games')
+      .select('id, slug, name, icon_url, is_active, priority')
+      .eq('is_active', true)
+      .order('priority', { ascending: false }),
+  ]);
+
+  const gamesList = gamesRows ?? [];
+  const gameIconByKey = new Map<string, string>();
+  for (const g of gamesList) {
+    const icon = g.icon_url ? String(g.icon_url) : '';
+    if (!icon) continue;
+    if (g.id) gameIconByKey.set(String(g.id), icon);
+    if (g.slug) gameIconByKey.set(String(g.slug).toLowerCase(), icon);
+    if (g.name) gameIconByKey.set(String(g.name).toLowerCase(), icon);
+  }
 
   if (error) {
     return NextResponse.json(
@@ -93,10 +110,16 @@ export async function GET(request: NextRequest) {
     for (const [gId, info] of Object.entries(breakdown)) {
       const gSec = Math.max(0, Number(info?.seconds ?? 0));
       const gName = String(info?.gameName ?? 'Game');
-      const gIcon = info?.gameIconUrl ? String(info.gameIconUrl) : null;
+      const gIcon =
+        (info?.gameIconUrl ? String(info.gameIconUrl) : null) ??
+        gameIconByKey.get(gId) ??
+        gameIconByKey.get(gId.toLowerCase()) ??
+        gameIconByKey.get(gName.toLowerCase()) ??
+        null;
       const prev = gameTotals.get(gId);
       if (prev) {
         prev.seconds += gSec;
+        if (!prev.gameIconUrl && gIcon) prev.gameIconUrl = gIcon;
       } else {
         gameTotals.set(gId, {
           gameId: gId,
@@ -196,6 +219,7 @@ export async function GET(request: NextRequest) {
       mostPlayedGame,
       weeklyDays,
       monthlyCalendar,
+      games: gamesList,
     },
   });
 }
