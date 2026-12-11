@@ -55,6 +55,12 @@ CREATE POLICY "Users read own owned cosmetics"
   TO authenticated
   USING (auth.uid() = user_id);
 
+-- Lock down user_cosmetics writes so clients cannot bypass ownership checks via direct Supabase calls.
+REVOKE INSERT, UPDATE, DELETE ON public.user_cosmetics FROM authenticated;
+DROP POLICY IF EXISTS "user_cosmetics_insert_own" ON public.user_cosmetics;
+DROP POLICY IF EXISTS "user_cosmetics_update_own" ON public.user_cosmetics;
+DROP POLICY IF EXISTS "user_cosmetics_delete_own" ON public.user_cosmetics;
+
 -- Atomic Gems purchase RPC (callable only by service_role)
 CREATE OR REPLACE FUNCTION public.purchase_cosmetic_with_gems(
   p_user_id UUID,
@@ -69,6 +75,7 @@ DECLARE
   v_price_type TEXT;
   v_price_amount INTEGER;
   v_name TEXT;
+  v_wallet_id UUID;
   v_balance INTEGER;
   v_new_balance INTEGER;
 BEGIN
@@ -81,7 +88,7 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'Cosmetic not found');
   END IF;
 
-  IF v_price_type <> 'gems' THEN
+  IF v_price_type <> 'gems' OR v_price_amount <= 0 THEN
     RETURN jsonb_build_object('ok', false, 'error', 'This item cannot be bought with gems');
   END IF;
 
@@ -93,7 +100,7 @@ BEGIN
     RETURN jsonb_build_object('ok', true, 'alreadyOwned', true, 'newBalance', COALESCE(v_balance, 0));
   END IF;
 
-  SELECT balance INTO v_balance
+  SELECT id, balance INTO v_wallet_id, v_balance
   FROM public.wallets
   WHERE user_id = p_user_id
   FOR UPDATE;
@@ -118,9 +125,9 @@ BEGIN
   );
 
   INSERT INTO public.transactions (
-    user_id, amount, transaction_type, description, status
+    user_id, wallet_id, amount, old_balance, new_balance, transaction_type, description, status
   ) VALUES (
-    p_user_id, -v_price_amount, 'cosmetic_purchase', format('Unlocked %s', v_name), 'completed'
+    p_user_id, v_wallet_id, -v_price_amount, v_balance, v_new_balance, 'cosmetic_purchase', format('Unlocked %s', v_name), 'completed'
   );
 
   RETURN jsonb_build_object(

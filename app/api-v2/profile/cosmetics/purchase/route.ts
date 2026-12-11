@@ -129,10 +129,7 @@ export async function POST(request: NextRequest) {
   const productId = body.productId?.trim();
   const purchaseToken = body.purchaseToken?.trim();
   const orderId = body.orderId?.trim() || null;
-  const packageName =
-    body.packageName?.trim() ||
-    process.env.GOOGLE_PLAY_PACKAGE_NAME ||
-    'com.finaler.glenn';
+  const packageName = process.env.GOOGLE_PLAY_PACKAGE_NAME || 'com.finaler.glenn';
 
   if (!productId || !purchaseToken) {
     return NextResponse.json(
@@ -228,6 +225,7 @@ export async function POST(request: NextRequest) {
       purchaseState?: number;
       acknowledgementState?: number;
       orderId?: string;
+      obfuscatedExternalAccountId?: string;
     };
 
     // 0 = Purchased, 1 = Canceled, 2 = Pending
@@ -238,6 +236,19 @@ export async function POST(request: NextRequest) {
           message: 'Google Play purchase is pending or canceled.',
         },
         { status: 400 },
+      );
+    }
+
+    if (
+      playData.obfuscatedExternalAccountId &&
+      playData.obfuscatedExternalAccountId !== auth.user.id
+    ) {
+      return NextResponse.json(
+        {
+          error: 'Account mismatch',
+          message: 'This Google Play purchase belongs to a different account.',
+        },
+        { status: 403 },
       );
     }
 
@@ -267,6 +278,12 @@ export async function POST(request: NextRequest) {
       );
 
     if (insertErr) {
+      if (insertErr.code === '23505') {
+        return NextResponse.json(
+          { error: 'Token already used', message: 'Purchase token already claimed.' },
+          { status: 409 },
+        );
+      }
       return NextResponse.json(
         { error: 'Failed to grant cosmetic', message: insertErr.message },
         { status: 500 },
