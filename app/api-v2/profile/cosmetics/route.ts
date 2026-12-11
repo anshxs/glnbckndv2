@@ -19,27 +19,41 @@ export async function GET(request: NextRequest) {
 
   const { searchParams } = new URL(request.url);
   if (searchParams.get('catalog') === '1') {
-    const { data: catalogRows, error: catalogError } = await supabaseAdmin
-      .from('profile_cosmetics_catalog')
-      .select('id, kind, name, overlay_url, sort_order')
-      .eq('is_active', true)
-      .order('sort_order', { ascending: true })
-      .order('created_at', { ascending: true });
+    const [catalogRes, ownedRes] = await Promise.all([
+      supabaseAdmin
+        .from('profile_cosmetics_catalog')
+        .select(
+          'id, kind, name, overlay_url, price_type, price_amount, play_product_id, sort_order',
+        )
+        .eq('is_active', true)
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true }),
+      supabaseAdmin
+        .from('user_owned_cosmetics')
+        .select('cosmetic_id')
+        .eq('user_id', auth.user.id),
+    ]);
 
-    if (catalogError) {
+    if (catalogRes.error) {
       return NextResponse.json(
-        { error: 'Failed to load cosmetics catalog', message: catalogError.message },
+        {
+          error: 'Failed to load cosmetics catalog',
+          message: catalogRes.error.message,
+        },
         { status: 500 },
       );
     }
 
     const frames = [];
     const themes = [];
-    for (const row of catalogRows ?? []) {
+    for (const row of catalogRes.data ?? []) {
       const item = {
         id: String(row.id),
         name: String(row.name),
         overlayUrl: row.overlay_url ? String(row.overlay_url) : null,
+        priceType: row.price_type ? String(row.price_type) : 'free',
+        priceAmount: Number(row.price_amount ?? 0) || 0,
+        playProductId: row.play_product_id ? String(row.play_product_id) : null,
       };
       if (row.kind === 'theme') {
         themes.push(item);
@@ -48,7 +62,11 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    return NextResponse.json({ ok: true, data: { frames, themes } });
+    const ownedIds = (ownedRes.data ?? [])
+      .map((r) => String(r.cosmetic_id))
+      .filter(Boolean);
+
+    return NextResponse.json({ ok: true, data: { frames, themes, ownedIds } });
   }
 
   const userIdsParam = searchParams.get('userIds')?.trim();
@@ -139,15 +157,62 @@ export async function POST(request: NextRequest) {
     profileThemeId?: string | null;
   }>(request);
 
+  const frameId = body.avatarFrameId?.trim() || null;
+  const themeId = body.profileThemeId?.trim() || null;
+  const toCheck = [frameId, themeId].filter((x): x is string => Boolean(x));
+
+  if (toCheck.length > 0) {
+    const [catRes, ownedRes] = await Promise.all([
+      supabaseAdmin
+        .from('profile_cosmetics_catalog')
+        .select('id, price_type, price_amount')
+        .in('id', toCheck)
+        .eq('is_active', true),
+      supabaseAdmin
+        .from('user_owned_cosmetics')
+        .select('cosmetic_id')
+        .eq('user_id', auth.user.id)
+        .in('cosmetic_id', toCheck),
+    ]);
+
+    const catById = new Map(
+      (catRes.data ?? []).map((r) => [String(r.id), r]),
+    );
+    const ownedSet = new Set(
+      (ownedRes.data ?? []).map((r) => String(r.cosmetic_id)),
+    );
+
+    for (const id of toCheck) {
+      const item = catById.get(id);
+      if (!item) {
+        return NextResponse.json(
+          { error: 'Cosmetic not found', message: `Unknown item: ${id}` },
+          { status: 404 },
+        );
+      }
+      const isPaid =
+        item.price_type !== 'free' && Number(item.price_amount ?? 0) > 0;
+      if (isPaid && !ownedSet.has(id)) {
+        return NextResponse.json(
+          {
+            error: 'Cosmetic locked',
+            message: 'Purchase this style before equipping it.',
+          },
+          { status: 403 },
+        );
+      }
+    }
+  }
+
   const payload: Record<string, unknown> = {
     user_id: auth.user.id,
     updated_at: new Date().toISOString(),
   };
   if (body.avatarFrameId !== undefined) {
-    payload.avatar_frame_id = body.avatarFrameId?.trim() || null;
+    payload.avatar_frame_id = frameId;
   }
   if (body.profileThemeId !== undefined) {
-    payload.profile_theme_id = body.profileThemeId?.trim() || null;
+    payload.profile_theme_id = themeId;
   }
 
   const { error } = await supabaseAdmin
