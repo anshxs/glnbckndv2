@@ -98,20 +98,55 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    const equippedIds = Array.from(
+      new Set(
+        (data ?? [])
+          .flatMap((r) => [r.avatar_frame_id, r.profile_theme_id])
+          .filter((x): x is string => Boolean(x)),
+      ),
+    );
+    const paidIds = new Set<string>();
+    const ownedPairs = new Set<string>();
+    if (equippedIds.length > 0) {
+      const [catRes, ownedRes] = await Promise.all([
+        supabaseAdmin
+          .from('profile_cosmetics_catalog')
+          .select('id, price_type, price_amount')
+          .in('id', equippedIds),
+        supabaseAdmin
+          .from('user_owned_cosmetics')
+          .select('user_id, cosmetic_id')
+          .in('user_id', ids)
+          .in('cosmetic_id', equippedIds),
+      ]);
+      for (const c of catRes.data ?? []) {
+        if (c.price_type !== 'free' && Number(c.price_amount ?? 0) > 0) {
+          paidIds.add(String(c.id));
+        }
+      }
+      for (const o of ownedRes.data ?? []) {
+        ownedPairs.add(`${o.user_id}:${o.cosmetic_id}`);
+      }
+    }
+
     const byUserId: Record<
       string,
       { avatarFrameId: string | null; profileThemeId: string | null }
     > = {};
     for (const row of data ?? []) {
       if (row.user_id) {
-        byUserId[String(row.user_id)] = {
-          avatarFrameId: row.avatar_frame_id
-            ? String(row.avatar_frame_id)
-            : null,
-          profileThemeId: row.profile_theme_id
-            ? String(row.profile_theme_id)
-            : null,
-        };
+        const uid = String(row.user_id);
+        const rawF = row.avatar_frame_id ? String(row.avatar_frame_id) : null;
+        const rawT = row.profile_theme_id ? String(row.profile_theme_id) : null;
+        const f =
+          rawF && (!paidIds.has(rawF) || ownedPairs.has(`${uid}:${rawF}`))
+            ? rawF
+            : null;
+        const t =
+          rawT && (!paidIds.has(rawT) || ownedPairs.has(`${uid}:${rawT}`))
+            ? rawT
+            : null;
+        byUserId[uid] = { avatarFrameId: f, profileThemeId: t };
       }
     }
 
@@ -132,16 +167,54 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  let avatarFrameId = data?.avatar_frame_id
+    ? String(data.avatar_frame_id)
+    : null;
+  let profileThemeId = data?.profile_theme_id
+    ? String(data.profile_theme_id)
+    : null;
+  const checkSingle = [avatarFrameId, profileThemeId].filter(
+    (x): x is string => Boolean(x),
+  );
+  if (checkSingle.length > 0) {
+    const [catRes, ownedRes] = await Promise.all([
+      supabaseAdmin
+        .from('profile_cosmetics_catalog')
+        .select('id, price_type, price_amount')
+        .in('id', checkSingle),
+      supabaseAdmin
+        .from('user_owned_cosmetics')
+        .select('cosmetic_id')
+        .eq('user_id', targetUserId)
+        .in('cosmetic_id', checkSingle),
+    ]);
+    const paidIds = new Set(
+      (catRes.data ?? [])
+        .filter((c) => c.price_type !== 'free' && Number(c.price_amount ?? 0) > 0)
+        .map((c) => String(c.id)),
+    );
+    const ownedIds = new Set(
+      (ownedRes.data ?? []).map((o) => String(o.cosmetic_id)),
+    );
+    if (
+      avatarFrameId &&
+      paidIds.has(avatarFrameId) &&
+      !ownedIds.has(avatarFrameId)
+    ) {
+      avatarFrameId = null;
+    }
+    if (
+      profileThemeId &&
+      paidIds.has(profileThemeId) &&
+      !ownedIds.has(profileThemeId)
+    ) {
+      profileThemeId = null;
+    }
+  }
+
   return NextResponse.json({
     ok: true,
-    data: {
-      avatarFrameId: data?.avatar_frame_id
-        ? String(data.avatar_frame_id)
-        : null,
-      profileThemeId: data?.profile_theme_id
-        ? String(data.profile_theme_id)
-        : null,
-    },
+    data: { avatarFrameId, profileThemeId },
   });
 }
 
@@ -165,7 +238,7 @@ export async function POST(request: NextRequest) {
     const [catRes, ownedRes] = await Promise.all([
       supabaseAdmin
         .from('profile_cosmetics_catalog')
-        .select('id, price_type, price_amount')
+        .select('id, kind, price_type, price_amount')
         .in('id', toCheck)
         .eq('is_active', true),
       supabaseAdmin
@@ -175,6 +248,13 @@ export async function POST(request: NextRequest) {
         .in('cosmetic_id', toCheck),
     ]);
 
+    if (catRes.error || ownedRes.error) {
+      return NextResponse.json(
+        { error: 'Ownership check failed', message: 'Please try again.' },
+        { status: 500 },
+      );
+    }
+
     const catById = new Map(
       (catRes.data ?? []).map((r) => [String(r.id), r]),
     );
@@ -182,9 +262,14 @@ export async function POST(request: NextRequest) {
       (ownedRes.data ?? []).map((r) => String(r.cosmetic_id)),
     );
 
-    for (const id of toCheck) {
+    const checks: Array<{ id: string; expectedKind: 'frame' | 'theme' }> = [
+      ...(frameId ? [{ id: frameId, expectedKind: 'frame' as const }] : []),
+      ...(themeId ? [{ id: themeId, expectedKind: 'theme' as const }] : []),
+    ];
+
+    for (const { id, expectedKind } of checks) {
       const item = catById.get(id);
-      if (!item) {
+      if (!item || item.kind !== expectedKind) {
         return NextResponse.json(
           { error: 'Cosmetic not found', message: `Unknown item: ${id}` },
           { status: 404 },
