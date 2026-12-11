@@ -10,16 +10,40 @@ export async function GET(request: NextRequest) {
     const amountParam = searchParams.get('amount');
     const amount = amountParam ? Number.parseInt(amountParam, 10) : null;
 
-    let query = supabaseAdmin
-      .from('play_gift_card_codes')
-      .select('id', { count: 'exact', head: true })
-      .eq('is_used', false);
+    if (!amount) {
+      const { data: rows, error: rowsErr } = await supabaseAdmin
+        .from('play_gift_card_codes')
+        .select('amount')
+        .eq('is_used', false);
 
-    if (amount && Number.isInteger(amount)) {
-      query = query.eq('amount', amount);
+      if (rowsErr) {
+        return NextResponse.json(
+          { count: 0, available: false, byAmount: {}, error: rowsErr.message },
+          { status: 200 },
+        );
+      }
+
+      const byAmount: Record<string, number> = {};
+      for (const row of rows ?? []) {
+        const amt = Number(row.amount ?? 0);
+        if (Number.isInteger(amt) && amt > 0) {
+          byAmount[String(amt)] = (byAmount[String(amt)] ?? 0) + 1;
+        }
+      }
+      const total = (rows ?? []).length;
+      return NextResponse.json({
+        count: total,
+        available: total > 0,
+        byAmount,
+      });
     }
 
-    const { count, error } = await query;
+    const { count, error } = await supabaseAdmin
+      .from('play_gift_card_codes')
+      .select('id', { count: 'exact', head: true })
+      .eq('is_used', false)
+      .eq('amount', amount);
+
     if (error) {
       return NextResponse.json(
         { count: 0, available: false, error: error.message },
