@@ -129,7 +129,7 @@ export async function POST(request: NextRequest) {
   const productId = body.productId?.trim();
   const purchaseToken = body.purchaseToken?.trim();
   const orderId = body.orderId?.trim() || null;
-  const packageName = process.env.GOOGLE_PLAY_PACKAGE_NAME || 'com.finaler.glenn';
+  const packageName = process.env.GOOGLE_PLAY_PACKAGE_NAME || 'com.absolute.glenn';
 
   if (!productId || !purchaseToken) {
     return NextResponse.json(
