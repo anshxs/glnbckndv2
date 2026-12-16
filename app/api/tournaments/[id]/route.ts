@@ -23,8 +23,8 @@ export async function GET(req: NextRequest, context: RouteContext) {
 
     const user = await getAuthenticatedUser(req);
 
-    // Fetch tournament, stages, and user participation in parallel
-    const [tournamentRes, stagesRes, userPartInfo] = await Promise.all([
+    // Fetch tournament, stages, user participation, and invited/simulated entries in parallel
+    const [tournamentRes, stagesRes, userPartInfo, entriesRes] = await Promise.all([
       supabaseAdmin
         .from('tournaments')
         .select(
@@ -42,6 +42,12 @@ export async function GET(req: NextRequest, context: RouteContext) {
         .eq('tournament_id', id)
         .order('stage_number', { ascending: true }),
       user ? getUserTournamentParticipation(user.id, [id]) : Promise.resolve(null),
+      supabaseAdmin
+        .from('tournament_entries')
+        .select('id, entry_name, entry_type, captain_id, status, metadata')
+        .eq('tournament_id', id)
+        .not('status', 'in', '("rejected","cancelled")')
+        .order('created_at', { ascending: true }),
     ]);
 
     const { data: tournament, error: tournamentError } = tournamentRes;
@@ -223,10 +229,65 @@ export async function GET(req: NextRequest, context: RouteContext) {
       tournament.stages_count = stages.length;
     }
 
+    // Collect simulated / invited teams (e.g. T1 teams added without app accounts)
+    const rawInvitedEntries = (entriesRes.data ?? []).filter((e: any) => {
+      const meta = e.metadata && typeof e.metadata === 'object' ? e.metadata : {};
+      return (
+        !e.captain_id ||
+        e.entry_type === 'simulated' ||
+        e.entry_type === 'invited' ||
+        meta.is_invited === true ||
+        meta.is_simulated === true
+      );
+    });
+
+    let invitedTeams: any[] = [];
+    if (rawInvitedEntries.length > 0) {
+      const invitedIds = rawInvitedEntries.map((e: any) => e.id);
+      const { data: groupAssignments } = await supabaseAdmin
+        .from('tournament_group_entries')
+        .select(`
+          entry_id,
+          slot_number,
+          group:tournament_groups(
+            id,
+            group_name,
+            stage_id,
+            stage:tournament_stages(id, stage_name, stage_number)
+          )
+        `)
+        .in('entry_id', invitedIds)
+        .order('created_at', { ascending: false });
+
+      const assignmentByEntry = new Map<string, any>();
+      for (const ga of groupAssignments ?? []) {
+        if (!assignmentByEntry.has(ga.entry_id)) {
+          assignmentByEntry.set(ga.entry_id, ga);
+        }
+      }
+
+      invitedTeams = rawInvitedEntries.map((e: any) => {
+        const ga = assignmentByEntry.get(e.id);
+        const grp = ga?.group as any;
+        const stg = grp?.stage as any;
+        return {
+          id: e.id,
+          entry_name: e.entry_name || 'Invited Team',
+          entry_type: e.entry_type || 'invited',
+          status: e.status || 'confirmed',
+          stage_id: stg?.id ?? grp?.stage_id ?? null,
+          stage_name: stg?.stage_name ?? null,
+          group_name: grp?.group_name ?? null,
+          slot_number: ga?.slot_number ?? null,
+        };
+      });
+    }
+
     return jsonSuccess({
       tournament,
       stages: stages || [],
       user_status: userStatus,
+      invited_teams: invitedTeams,
     });
   } catch (err: any) {
     console.error('[Tournament Detail Exception]:', err);
