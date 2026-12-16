@@ -93,6 +93,7 @@ export interface TournamentRecord {
 }
 
 export interface RegisterTournamentInput {
+  team_id?: string | null;
   team_name?: string | null;
   team_members?: Array<{
     user_id: string;

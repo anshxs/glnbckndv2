@@ -65,7 +65,7 @@ export async function GET(request: NextRequest) {
   if (userIdsToFetch.size > 0) {
     const { data: profiles } = await supabaseAdmin
       .from('sensitive_userdata')
-      .select('id, name, username, avatarurl, game_username')
+      .select('id, name, username, avatarurl, game_username, ffuid, ffname')
       .in('id', Array.from(userIdsToFetch));
 
     for (const p of profiles ?? []) {
@@ -75,6 +75,8 @@ export async function GET(request: NextRequest) {
         username: p.username ?? '',
         avatarurl: p.avatarurl ?? null,
         game_username: p.game_username ?? null,
+        ffuid: p.ffuid ?? null,
+        ffname: p.ffname ?? null,
       };
     }
   }
@@ -277,7 +279,7 @@ export async function POST(request: NextRequest) {
 
     const { data: team } = await supabaseAdmin
       .from('finder_teams')
-      .select('id, leader_id, max_players')
+      .select('id, name, leader_id, max_players')
       .eq('id', teamId)
       .maybeSingle();
 
@@ -360,6 +362,85 @@ export async function POST(request: NextRequest) {
         { error: 'Failed to send invite', message: reqErr.message },
         { status: 500 },
       );
+    }
+
+    // Send in-app + OneSignal push notification with Accept & Reject buttons
+    try {
+      const [{ data: leaderProfile }, { data: targetNotifRow }] =
+        await Promise.all([
+          supabaseAdmin
+            .from('sensitive_userdata')
+            .select('name, username')
+            .eq('id', userId)
+            .maybeSingle(),
+          supabaseAdmin
+            .from('notifications')
+            .select('onesignal_player_id, is_notifications_enabled')
+            .eq('user_id', targetUserId)
+            .maybeSingle(),
+        ]);
+
+      const leaderName =
+        leaderProfile?.username || leaderProfile?.name || 'Team Leader';
+      const teamName = String((team as { name?: string }).name || 'a team');
+      const nowIso = new Date().toISOString();
+
+      const notifData = {
+        request_id: reqRow.id,
+        team_id: team.id,
+        team_name: teamName,
+        leader_id: userId,
+        leader_name: leaderName,
+        approval_status: 'pending',
+        notification_type: 'finder_team_invite',
+        screen: 'team_invite',
+      };
+
+      await supabaseAdmin.from('user_notifications').insert({
+        user_id: targetUserId,
+        type: 'finder_team_invite',
+        title: 'Team Invitation',
+        message: `${leaderName} invited you to join ${teamName}`,
+        data: notifData,
+        onclick: notifData,
+        is_read: false,
+        created_at: nowIso,
+      });
+
+      const osApiKey = process.env.ONESIGNAL_REST_API_KEY?.trim();
+      const osAppId =
+        process.env.ONESIGNAL_APP_ID?.trim() ||
+        'c7ea5ec3-5002-4bb3-ae91-6f7a0786dadb';
+      const playerId = targetNotifRow?.onesignal_player_id?.trim();
+
+      if (
+        osApiKey &&
+        playerId &&
+        targetNotifRow?.is_notifications_enabled !== false
+      ) {
+        await fetch('https://api.onesignal.com/notifications', {
+          method: 'POST',
+          headers: {
+            Authorization: `Key ${osApiKey}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            app_id: osAppId,
+            target_channel: 'push',
+            include_subscription_ids: [playerId],
+            headings: { en: 'Team Invitation' },
+            contents: { en: `${leaderName} invited you to join ${teamName}` },
+            data: notifData,
+            buttons: [
+              { id: 'accept_team_invite', text: 'Accept' },
+              { id: 'reject_team_invite', text: 'Reject' },
+            ],
+          }),
+        }).catch(() => {});
+      }
+    } catch {
+      // Non-fatal: invite row is already created
     }
 
     return NextResponse.json({ ok: true, data: { request: reqRow } });

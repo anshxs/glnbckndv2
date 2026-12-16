@@ -137,6 +137,8 @@ export async function POST(req: NextRequest, context: RouteContext) {
       role?: string;
       is_manual?: boolean;
     }> = [];
+    let resolvedTeamNameFromTeam: string | null = null;
+    let joinedViaPersistentTeam = false;
 
     if (isSolo) {
       validatedTeamMembers = [
@@ -209,47 +211,54 @@ export async function POST(req: NextRequest, context: RouteContext) {
         });
       }
     } else {
-      if (!Array.isArray(body.team_members) || body.team_members.length !== requiredSlots) {
+      const teamId = typeof body.team_id === 'string' ? body.team_id.trim() : '';
+      if (!teamId) {
         return jsonError(
-          `This ${tournament.type} tournament requires exactly ${requiredSlots} team members.`,
+          'Please select one of your teams (minimum 4 confirmed players) to join this tournament.',
           400
         );
       }
 
-      // Member 1 MUST be the current authenticated user (captain)
-      const firstMember = body.team_members[0];
-      if (!firstMember || !firstMember.user_id || firstMember.user_id !== authUser.id) {
+      const [{ data: finderTeam, error: finderTeamErr }, { data: finderMembers, error: finderMembersErr }] =
+        await Promise.all([
+          supabaseAdmin
+            .from('finder_teams')
+            .select('id, name, leader_id, max_players')
+            .eq('id', teamId)
+            .maybeSingle(),
+          supabaseAdmin
+            .from('finder_team_members')
+            .select('user_id, role, joined_at')
+            .eq('team_id', teamId)
+            .order('joined_at', { ascending: true }),
+        ]);
+
+      if (finderTeamErr || !finderTeam) {
+        return jsonError('Selected team was not found.', 404);
+      }
+      if (finderMembersErr || !finderMembers) {
+        return jsonError('Failed to verify team roster.', 500);
+      }
+
+      const isMember =
+        String(finderTeam.leader_id) === authUser.id ||
+        finderMembers.some((m) => String(m.user_id) === authUser.id);
+      if (!isMember) {
+        return jsonError('You must be a member of this team to register it.', 403);
+      }
+
+      const minRequired = Math.max(4, requiredSlots);
+      if (finderMembers.length < minRequired) {
         return jsonError(
-          'The 1st team member must be the registering user (you).',
+          `Your team "${finderTeam.name}" has ${finderMembers.length} player(s). Minimum ${minRequired} confirmed players are required to join.`,
           400
         );
       }
 
-      // Validate all members: must have valid non-empty user_id, must be unique, no outsiders allowed
-      const seenUserIds = new Set<string>();
-      for (let i = 0; i < body.team_members.length; i++) {
-        const m = body.team_members[i];
-        if (!m || !m.user_id || typeof m.user_id !== 'string' || !m.user_id.trim()) {
-          return jsonError(
-            `Member ${i + 1} does not have a registered Glenn user account. Outsiders or manual entries are not allowed.`,
-            400
-          );
-        }
+      const allMemberIds = Array.from(
+        new Set(finderMembers.map((m) => String(m.user_id)).filter(Boolean))
+      );
 
-        const trimmedId = m.user_id.trim();
-        if (seenUserIds.has(trimmedId)) {
-          return jsonError(
-            `Duplicate team member detected (member ${i + 1}). All team members must be unique registered users.`,
-            400
-          );
-        }
-        seenUserIds.add(trimmedId);
-      }
-
-      const allMemberIds = Array.from(seenUserIds);
-
-      // Verify that all members are registered inside the Glenn app (sensitive_userdata)
-      // and verify that every member already has valid game details (ffuid, ffname) in their profile
       const { data: registeredUsers, error: userLookupError } = await supabaseAdmin
         .from('sensitive_userdata')
         .select('id, ffuid, ffname, username, name')
@@ -257,19 +266,18 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
       if (userLookupError || !registeredUsers || registeredUsers.length !== allMemberIds.length) {
         return jsonError(
-          'One or more selected teammates are not registered Glenn users. Only registered in-app users are allowed.',
+          'One or more team members could not be verified as Glenn users.',
           400
         );
       }
 
-      // Disallow any teammate whose profile does not already have game details set
       for (const u of registeredUsers) {
         const ffuid = u.ffuid?.trim();
         const ffname = u.ffname?.trim();
         if (!ffuid || !ffname) {
           const playerName = u.username || u.name || 'A teammate';
           return jsonError(
-            `${playerName} has not linked their Free Fire details on their profile. Each player must set their own game details in their Glenn profile.`,
+            `${playerName} has not linked their Free Fire details on their profile yet.`,
             400
           );
         }
@@ -291,19 +299,27 @@ export async function POST(req: NextRequest, context: RouteContext) {
       }
 
       const userMap = new Map(registeredUsers.map((u) => [u.id, u]));
+      // Ensure registering user is listed as captain, others as player
+      const sortedMemberIds = [
+        authUser.id,
+        ...allMemberIds.filter((uid) => uid !== authUser.id),
+      ];
 
-      validatedTeamMembers = body.team_members.map((m, idx) => {
-        const u = userMap.get(m.user_id.trim());
+      validatedTeamMembers = sortedMemberIds.map((uid, idx) => {
+        const u = userMap.get(uid);
         return {
-          user_id: m.user_id.trim(),
-          ffuid: u?.ffuid || m.ffuid || '',
-          ffname: u?.ffname || m.ffname || '',
+          user_id: uid,
+          ffuid: u?.ffuid || '',
+          ffname: u?.ffname || '',
           role: idx === 0 ? 'captain' : 'player',
         };
       });
+
+      resolvedTeamNameFromTeam = finderTeam.name;
+      joinedViaPersistentTeam = true;
     }
 
-    let entryName = body.team_name?.trim();
+    let entryName = body.team_name?.trim() || resolvedTeamNameFromTeam || undefined;
 
     if (!entryName) {
       if (isSolo) {
@@ -345,7 +361,10 @@ export async function POST(req: NextRequest, context: RouteContext) {
       .map((m) => m.user_id)
       .filter((uid): uid is string => typeof uid === 'string' && uid.length > 0 && uid !== authUser.id);
     const requiresTeamApproval =
-      !isSolo && registrationMode === 'app_team' && otherMemberIds.length > 0;
+      !isSolo &&
+      registrationMode === 'app_team' &&
+      !joinedViaPersistentTeam &&
+      otherMemberIds.length > 0;
     const nowIso = new Date().toISOString();
 
     // 7. Create Tournament Entry row
