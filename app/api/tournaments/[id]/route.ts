@@ -44,9 +44,9 @@ export async function GET(req: NextRequest, context: RouteContext) {
       user ? getUserTournamentParticipation(user.id, [id]) : Promise.resolve(null),
       supabaseAdmin
         .from('tournament_entries')
-        .select('id, entry_name, entry_type, captain_id, status, metadata')
+        .select('id, entry_name, entry_type, entry_source, captain_id, status, metadata')
         .eq('tournament_id', id)
-        .not('status', 'in', '("rejected","cancelled")')
+        .not('status', 'in', '("rejected","cancelled","withdrawn")')
         .order('created_at', { ascending: true }),
     ]);
 
@@ -234,6 +234,8 @@ export async function GET(req: NextRequest, context: RouteContext) {
       const meta = e.metadata && typeof e.metadata === 'object' ? e.metadata : {};
       return (
         !e.captain_id ||
+        e.entry_source === 'invitation' ||
+        e.entry_source === 'wildcard' ||
         e.entry_type === 'simulated' ||
         e.entry_type === 'invited' ||
         meta.is_invited === true ||
