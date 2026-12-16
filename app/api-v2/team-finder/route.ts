@@ -570,5 +570,66 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
+  if (action === 'update_team') {
+    const teamId = String(body.teamId ?? '').trim();
+    if (!teamId) {
+      return NextResponse.json({ error: 'teamId required' }, { status: 400 });
+    }
+
+    const { data: team } = await supabaseAdmin
+      .from('finder_teams')
+      .select('id, leader_id')
+      .eq('id', teamId)
+      .maybeSingle();
+
+    if (!team) {
+      return NextResponse.json({ error: 'Team not found' }, { status: 404 });
+    }
+    if (String(team.leader_id) !== userId) {
+      return NextResponse.json(
+        { error: 'Only the team leader can update team details' },
+        { status: 403 },
+      );
+    }
+
+    const patch: Record<string, unknown> = {};
+    if (typeof body.name === 'string' && body.name.trim()) {
+      patch.name = body.name.trim().slice(0, 50);
+    }
+    if (body.description !== undefined) {
+      const desc =
+        typeof body.description === 'string' ? body.description.trim() : '';
+      patch.description = desc ? desc.slice(0, 300) : null;
+    }
+    if (body.iconUrl !== undefined) {
+      const url =
+        typeof body.iconUrl === 'string' ? body.iconUrl.trim() : '';
+      patch.icon_url = url || null;
+    }
+
+    if (Object.keys(patch).length === 0) {
+      return NextResponse.json(
+        { error: 'No fields provided to update' },
+        { status: 400 },
+      );
+    }
+
+    const { data: updatedTeam, error: updErr } = await supabaseAdmin
+      .from('finder_teams')
+      .update(patch)
+      .eq('id', teamId)
+      .select()
+      .single();
+
+    if (updErr) {
+      return NextResponse.json(
+        { error: 'Failed to update team', message: updErr.message },
+        { status: 500 },
+      );
+    }
+
+    return NextResponse.json({ ok: true, data: { team: updatedTeam } });
+  }
+
   return NextResponse.json({ error: 'Unsupported action' }, { status: 400 });
 }
