@@ -522,13 +522,44 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const nextStatus = decision === 'accept' ? 'accepted' : 'rejected';
+
     await supabaseAdmin
       .from('finder_team_requests')
       .update({
-        status: decision === 'accept' ? 'accepted' : 'rejected',
+        status: nextStatus,
         updated_at: new Date().toISOString(),
       })
       .eq('id', requestId);
+
+    // Keep in-app notification state in sync so Accept/Reject buttons disappear
+    try {
+      const { data: inviteNotifs } = await supabaseAdmin
+        .from('user_notifications')
+        .select('id, data')
+        .eq('user_id', reqRow.user_id)
+        .eq('type', 'finder_team_invite')
+        .filter('data->>request_id', 'eq', requestId);
+
+      for (const n of inviteNotifs ?? []) {
+        const existingData =
+          n.data && typeof n.data === 'object'
+            ? (n.data as Record<string, unknown>)
+            : {};
+        await supabaseAdmin
+          .from('user_notifications')
+          .update({
+            is_read: true,
+            data: {
+              ...existingData,
+              approval_status: nextStatus,
+            },
+          })
+          .eq('id', n.id);
+      }
+    } catch (syncErr) {
+      console.error('[team-finder] notification sync error:', syncErr);
+    }
 
     return NextResponse.json({ ok: true });
   }
