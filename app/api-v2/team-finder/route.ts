@@ -65,7 +65,7 @@ export async function GET(request: NextRequest) {
   if (userIdsToFetch.size > 0) {
     const { data: profiles } = await supabaseAdmin
       .from('sensitive_userdata')
-      .select('id, name, username, avatarurl, game_username, ffuid, ffname')
+      .select('id, name, username, avatarurl, ffuid, ffname')
       .in('id', Array.from(userIdsToFetch));
 
     for (const p of profiles ?? []) {
@@ -74,7 +74,6 @@ export async function GET(request: NextRequest) {
         name: p.name ?? p.username ?? 'Player',
         username: p.username ?? '',
         avatarurl: p.avatarurl ?? null,
-        game_username: p.game_username ?? null,
         ffuid: p.ffuid ?? null,
         ffname: p.ffname ?? null,
       };
