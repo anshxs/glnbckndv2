@@ -285,12 +285,23 @@ export async function GET(req: NextRequest, context: RouteContext) {
       });
     }
 
-    return jsonSuccess({
-      tournament,
-      stages: stages || [],
-      user_status: userStatus,
-      invited_teams: invitedTeams,
-    });
+    const cacheHeaders: Record<string, string> = user
+      ? { 'Cache-Control': 'private, no-store', Vary: 'Authorization' }
+      : {
+          'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=60',
+          Vary: 'Authorization',
+        };
+
+    return jsonSuccess(
+      {
+        tournament,
+        stages: stages || [],
+        user_status: userStatus,
+        invited_teams: invitedTeams,
+      },
+      200,
+      cacheHeaders
+    );
   } catch (err: any) {
     console.error('[Tournament Detail Exception]:', err);
     return jsonError('Internal server error loading tournament details', 500, err?.message);
