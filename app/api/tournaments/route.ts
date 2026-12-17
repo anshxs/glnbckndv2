@@ -177,13 +177,24 @@ export async function GET(req: NextRequest) {
       return canUserViewTournament(t, t.is_registered, t.is_winner);
     });
 
-    return jsonSuccess({
-      tournaments: visible,
-      total_count: count ?? visible.length,
-      page,
-      limit,
-      has_more: count ? offset + items.length < count : items.length === limit,
-    });
+    const cacheHeaders: Record<string, string> = user
+      ? { 'Cache-Control': 'private, no-store', Vary: 'Authorization' }
+      : {
+          'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=60',
+          Vary: 'Authorization',
+        };
+
+    return jsonSuccess(
+      {
+        tournaments: visible,
+        total_count: count ?? visible.length,
+        page,
+        limit,
+        has_more: count ? offset + items.length < count : items.length === limit,
+      },
+      200,
+      cacheHeaders
+    );
   } catch (err: any) {
     console.error('[Tournaments List Exception]:', err);
     return jsonError('Internal server error loading tournaments', 500, err?.message);
