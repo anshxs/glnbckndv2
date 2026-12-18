@@ -33,9 +33,10 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ ok: true, data: data ?? null });
   }
 
-  const q = (searchParams.get('q') ?? '').trim();
+  const q = (searchParams.get('q') ?? '').trim().replace(/^@+/, '');
   const filter = (searchParams.get('filter') ?? 'all').trim();
   const mode = (searchParams.get('mode') ?? '').trim();
+  const includeEmail = searchParams.get('include_email') === '1';
   const rawLimit = Number(searchParams.get('limit') ?? '20');
   const limit = Number.isFinite(rawLimit)
     ? Math.min(Math.max(Math.trunc(rawLimit), 1), 50)
@@ -128,7 +129,7 @@ export async function GET(request: NextRequest) {
     const safeQ = q.replace(/[,%()]/g, ' ').trim();
     if (safeQ) {
       query = query.or(
-        `ffname.ilike.%${safeQ}%,name.ilike.%${safeQ}%,username.ilike.%${safeQ}%`,
+        `ffuid.ilike.%${safeQ}%,ffname.ilike.%${safeQ}%,name.ilike.%${safeQ}%,username.ilike.%${safeQ}%`,
       );
     }
   }
@@ -142,5 +143,25 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  return NextResponse.json({ ok: true, data: data ?? [] });
+  let results: Array<Record<string, unknown>> = (data ?? []).map((u) => ({ ...u }));
+
+  if (includeEmail && results.length > 0) {
+    results = await Promise.all(
+      results.map(async (u) => {
+        try {
+          const { data: authData } = await supabaseAdmin.auth.admin.getUserById(
+            String(u.id),
+          );
+          return {
+            ...u,
+            email: authData?.user?.email ?? null,
+          };
+        } catch {
+          return { ...u, email: null };
+        }
+      }),
+    );
+  }
+
+  return NextResponse.json({ ok: true, data: results });
 }
