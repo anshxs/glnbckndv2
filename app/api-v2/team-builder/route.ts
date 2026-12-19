@@ -58,23 +58,33 @@ export async function GET(request: NextRequest) {
 
   const userId = auth.user.id;
   const nowMs = Date.now();
+  const { searchParams } = new URL(request.url);
+  const limit = Math.min(Math.max(parseInt(searchParams.get('limit') || '12', 10) || 12, 1), 40);
+  const offset = Math.max(parseInt(searchParams.get('offset') || '0', 10) || 0, 0);
+  const isInitialPage = offset === 0;
 
   const [myCardRes, myUserRes, followingRes, interactionsRes, cardsRes, gamesRes] =
     await Promise.all([
-      supabaseAdmin
-        .from('team_builder_cards')
-        .select('user_id, roles, description, links, is_active, updated_at')
-        .eq('user_id', userId)
-        .maybeSingle(),
-      supabaseAdmin
-        .from('sensitive_userdata')
-        .select(USER_PUBLIC_COLS)
-        .eq('id', userId)
-        .maybeSingle(),
-      supabaseAdmin
-        .from('followers')
-        .select('following_id')
-        .eq('follower_id', userId),
+      isInitialPage
+        ? supabaseAdmin
+            .from('team_builder_cards')
+            .select('user_id, roles, description, links, is_active, updated_at')
+            .eq('user_id', userId)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      isInitialPage
+        ? supabaseAdmin
+            .from('sensitive_userdata')
+            .select(USER_PUBLIC_COLS)
+            .eq('id', userId)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      isInitialPage
+        ? supabaseAdmin
+            .from('followers')
+            .select('following_id')
+            .eq('follower_id', userId)
+        : Promise.resolve({ data: [] }),
       supabaseAdmin
         .from('team_builder_interactions')
         .select('actor_id, target_id, action, dismissed_until, updated_at')
@@ -85,7 +95,7 @@ export async function GET(request: NextRequest) {
         .select('user_id, roles, description, links, is_active, updated_at')
         .eq('is_active', true)
         .order('updated_at', { ascending: false })
-        .limit(100),
+        .range(offset, offset + limit - 1),
       supabaseAdmin.from('games').select('id, name, icon_url, slug'),
     ]);
 
@@ -145,9 +155,7 @@ export async function GET(request: NextRequest) {
   const allLookupIds = Array.from(
     new Set([
       ...cardRows.map((c) => String(c.user_id)),
-      ...savedIds,
-      ...dismissedIds,
-      ...messageIds,
+      ...(isInitialPage ? [...savedIds, ...dismissedIds, ...messageIds] : []),
     ]),
   ).filter((id) => id && id !== userId);
 
@@ -250,19 +258,27 @@ export async function GET(request: NextRequest) {
     })
     .filter(Boolean);
 
+  const hasMore = cardRows.length === limit;
+
   return NextResponse.json({
     ok: true,
     data: {
-      currentUser: mergeCardWithUser(
-        userId,
-        (myCardRes.data as Record<string, unknown>) ?? null,
-        (myUserRes.data as Record<string, unknown>) ?? null,
-      ),
-      followedUserIds,
+      ...(isInitialPage
+        ? {
+            currentUser: mergeCardWithUser(
+              userId,
+              (myCardRes.data as Record<string, unknown>) ?? null,
+              (myUserRes.data as Record<string, unknown>) ?? null,
+            ),
+            followedUserIds,
+            savedUsers: mapOrdered(savedIds),
+            dismissedUsers: mapOrdered(dismissedIds),
+            messageUsers: mapOrdered(messageIds),
+          }
+        : {}),
       cards,
-      savedUsers: mapOrdered(savedIds),
-      dismissedUsers: mapOrdered(dismissedIds),
-      messageUsers: mapOrdered(messageIds),
+      hasMore,
+      nextOffset: offset + cardRows.length,
     },
   });
 }

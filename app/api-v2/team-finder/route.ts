@@ -17,44 +17,72 @@ export async function GET(request: NextRequest) {
   const auth = await requireApiV2Auth(request);
   if (auth.response) return auth.response;
   const userId = auth.user.id;
+  const { searchParams } = new URL(request.url);
+  const limit = Math.min(Math.max(parseInt(searchParams.get('limit') || '15', 10) || 15, 1), 40);
+  const offset = Math.max(parseInt(searchParams.get('offset') || '0', 10) || 0, 0);
+  const isInitialPage = offset === 0;
 
-  const [teamsRes, membersRes, reqsRes] = await Promise.all([
-    supabaseAdmin
-      .from('finder_teams')
-      .select('*')
-      .order('created_at', { ascending: false }),
-    supabaseAdmin
-      .from('finder_team_members')
-      .select('*')
-      .order('joined_at', { ascending: true }),
-    supabaseAdmin
-      .from('finder_team_requests')
-      .select('*')
-      .eq('status', 'pending')
-      .order('created_at', { ascending: false }),
+  const teamsRes = await supabaseAdmin
+    .from('finder_teams')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .range(offset, offset + limit - 1);
+
+  if (teamsRes.error) {
+    return NextResponse.json(
+      { error: 'Failed to load team finder', message: teamsRes.error.message },
+      { status: 500 },
+    );
+  }
+
+  const teams = teamsRes.data ?? [];
+  const teamIds = teams.map((t) => String(t.id));
+
+  const [membersRes, reqsRes, leaderTeamsRes] = await Promise.all([
+    teamIds.length > 0
+      ? supabaseAdmin
+          .from('finder_team_members')
+          .select('*')
+          .in('team_id', teamIds)
+          .order('joined_at', { ascending: true })
+      : Promise.resolve({ data: [], error: null }),
+    isInitialPage
+      ? supabaseAdmin
+          .from('finder_team_requests')
+          .select('*')
+          .eq('status', 'pending')
+          .order('created_at', { ascending: false })
+      : Promise.resolve({ data: [], error: null }),
+    isInitialPage
+      ? supabaseAdmin
+          .from('finder_teams')
+          .select('id')
+          .eq('leader_id', userId)
+      : Promise.resolve({ data: [] }),
   ]);
 
-  if (teamsRes.error || membersRes.error || reqsRes.error) {
-    const err = teamsRes.error ?? membersRes.error ?? reqsRes.error;
+  if (membersRes.error || reqsRes.error) {
+    const err = membersRes.error ?? reqsRes.error;
     return NextResponse.json(
       { error: 'Failed to load team finder', message: err?.message },
       { status: 500 },
     );
   }
 
-  const teams = teamsRes.data ?? [];
   const members = membersRes.data ?? [];
   const allPending = reqsRes.data ?? [];
 
   const leaderTeamIds = new Set(
-    teams.filter((t) => String(t.leader_id) === userId).map((t) => String(t.id)),
+    (leaderTeamsRes.data ?? []).map((t) => String(t.id)),
   );
 
   // Relevant pending requests for this user (incoming invites, outgoing join requests, or leader's team requests)
-  const relevantRequests = allPending.filter(
-    (r) =>
-      String(r.user_id) === userId || leaderTeamIds.has(String(r.team_id)),
-  );
+  const relevantRequests = isInitialPage
+    ? allPending.filter(
+        (r) =>
+          String(r.user_id) === userId || leaderTeamIds.has(String(r.team_id)),
+      )
+    : [];
 
   const userIdsToFetch = new Set<string>();
   for (const t of teams) userIdsToFetch.add(String(t.leader_id));
@@ -127,7 +155,9 @@ export async function GET(request: NextRequest) {
     ok: true,
     data: {
       teams: enrichedTeams,
-      requests: enrichedRequests,
+      ...(isInitialPage ? { requests: enrichedRequests } : {}),
+      hasMore: teams.length === limit,
+      nextOffset: offset + teams.length,
     },
   });
 }
