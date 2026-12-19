@@ -5,6 +5,7 @@ import {
   readJsonBody,
   requireApiV2Auth,
 } from '@/lib/api-v2-guards';
+import { sendFcmToUsers } from '@/lib/fcm';
 import { supabaseAdmin } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
@@ -21,29 +22,30 @@ export async function GET(request: NextRequest) {
   const targetUserId = searchParams.get('userId')?.trim() || auth.user.id;
   const type = searchParams.get('type')?.trim() || 'self';
 
-  if (type === 'player_id') {
+  if (type === 'player_id' || type === 'fcm_token') {
     const { data, error } = await supabaseAdmin
       .from('notifications')
-      .select('onesignal_player_id')
+      .select('fcm_token')
       .eq('user_id', targetUserId)
       .maybeSingle();
 
     if (error) {
       return NextResponse.json(
-        { error: 'Failed to load player ID', message: error.message },
+        { error: 'Failed to load notification token', message: error.message },
         { status: 500 },
       );
     }
 
     return NextResponse.json({
       ok: true,
-      playerId: data?.onesignal_player_id ?? null,
+      fcmToken: data?.fcm_token ?? null,
+      playerId: data?.fcm_token ?? null,
     });
   }
 
   const { data, error } = await supabaseAdmin
     .from('notifications')
-    .select('onesignal_player_id, is_notifications_enabled')
+    .select('fcm_token, is_notifications_enabled')
     .eq('user_id', auth.user.id)
     .maybeSingle();
 
@@ -56,7 +58,8 @@ export async function GET(request: NextRequest) {
 
   return NextResponse.json({
     ok: true,
-    playerId: data?.onesignal_player_id ?? null,
+    fcmToken: data?.fcm_token ?? null,
+    playerId: data?.fcm_token ?? null,
     enabled: data?.is_notifications_enabled ?? true,
   });
 }
@@ -77,18 +80,22 @@ export async function POST(request: NextRequest) {
     notifType?: string;
     title?: string;
     message?: string;
+    imageUrl?: string;
+    androidChannelId?: string;
+    sendPush?: boolean;
     data?: Record<string, unknown>;
   }>(request);
 
-  if (body.action === 'sync_device') {
-    const playerId = body.playerId?.trim();
-    if (!playerId || playerId === auth.user.id) {
-      return NextResponse.json({ error: 'Invalid playerId' }, { status: 400 });
+  if (body.action === 'sync_fcm' || body.action === 'sync_device') {
+    const token = (body.fcmToken ?? body.playerId)?.trim();
+
+    if (!token || token === auth.user.id) {
+      return NextResponse.json({ error: 'Invalid token' }, { status: 400 });
     }
 
     const upsertPayload: Record<string, unknown> = {
       user_id: auth.user.id,
-      onesignal_player_id: playerId,
+      fcm_token: token,
       is_notifications_enabled: true,
       updated_at: new Date().toISOString(),
     };
@@ -109,11 +116,14 @@ export async function POST(request: NextRequest) {
   if (body.action === 'set_enabled') {
     const { error } = await supabaseAdmin
       .from('notifications')
-      .update({
-        is_notifications_enabled: body.enabled === true,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('user_id', auth.user.id);
+      .upsert(
+        {
+          user_id: auth.user.id,
+          is_notifications_enabled: body.enabled === true,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' },
+      );
 
     if (error) {
       return NextResponse.json(
@@ -154,7 +164,40 @@ export async function POST(request: NextRequest) {
         { status: 500 },
       );
     }
+
+    if (body.sendPush && body.title && body.message) {
+      await sendFcmToUsers(supabaseAdmin, userIds, {
+        title: body.title,
+        body: body.message,
+        data: body.data,
+        imageUrl: body.imageUrl,
+        androidChannelId: body.androidChannelId,
+      });
+    }
+
     return NextResponse.json({ ok: true });
+  }
+
+  if (body.action === 'send_push') {
+    const userIds = Array.isArray(body.userIds)
+      ? body.userIds.map((id) => String(id).trim()).filter(Boolean)
+      : [];
+    if (userIds.length === 0 || !body.title || !body.message) {
+      return NextResponse.json(
+        { error: 'userIds, title, and message are required' },
+        { status: 400 },
+      );
+    }
+
+    const result = await sendFcmToUsers(supabaseAdmin, userIds, {
+      title: body.title,
+      body: body.message,
+      data: body.data,
+      imageUrl: body.imageUrl,
+      androidChannelId: body.androidChannelId,
+    });
+
+    return NextResponse.json({ ok: true, ...result });
   }
 
   return NextResponse.json({ error: 'Invalid action' }, { status: 400 });
