@@ -141,34 +141,29 @@ function buildFcmMessage(
   target: { token: string } | { topic: string },
   payload: FcmPayload,
 ) {
-  const stringData = stringifyDataMap(payload.data);
-  const androidNotification: Record<string, unknown> = {
+  const stringData = stringifyDataMap({
+    ...(payload.data ?? {}),
     title: payload.title,
     body: payload.body,
-    sound: 'default',
-  };
-  if (payload.imageUrl) {
-    androidNotification.image = payload.imageUrl;
-  }
-  if (payload.androidChannelId) {
-    androidNotification.channel_id = payload.androidChannelId;
-  }
+    ...(payload.imageUrl ? { big_picture: payload.imageUrl } : {}),
+    ...(payload.androidChannelId
+      ? { android_channel_id: payload.androidChannelId }
+      : {}),
+  });
 
   const message: Record<string, unknown> = {
     ...target,
-    notification: {
-      title: payload.title,
-      body: payload.body,
-      ...(payload.imageUrl ? { image: payload.imageUrl } : {}),
-    },
     data: stringData,
     android: {
       priority: payload.priority === 'normal' ? 'NORMAL' : 'HIGH',
-      notification: androidNotification,
     },
     apns: {
       payload: {
         aps: {
+          alert: {
+            title: payload.title,
+            body: payload.body,
+          },
           sound: 'default',
           'mutable-content': 1,
         },
