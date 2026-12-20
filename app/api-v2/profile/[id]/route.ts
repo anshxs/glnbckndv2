@@ -226,12 +226,22 @@ export async function GET(
         })
         .filter(Boolean);
 
+    const followers = hydrateList(followersRowsRes.data ?? [], 'follower_id');
+    const following = hydrateList(followingRowsRes.data ?? [], 'following_id');
+    const headerUserData = userRes.data
+      ? {
+          ...(userRes.data as Record<string, unknown>),
+          followercount: followers.length,
+          followingcount: following.length,
+        }
+      : null;
+
     return NextResponse.json({
       ok: true,
       data: {
-        userData: userRes.data ?? null,
-        followers: hydrateList(followersRowsRes.data ?? [], 'follower_id'),
-        following: hydrateList(followingRowsRes.data ?? [], 'following_id'),
+        userData: headerUserData,
+        followers,
+        following,
       },
     });
   }
@@ -299,10 +309,8 @@ export async function GET(
     ? { ...(userRes.data as Record<string, unknown>) }
     : null;
   if (userData) {
-    if (!isSelf) {
-      userData.followercount = followersCountRes.count ?? 0;
-      userData.followingcount = followingCountRes.count ?? 0;
-    }
+    userData.followercount = followersCountRes.count ?? 0;
+    userData.followingcount = followingCountRes.count ?? 0;
     const existingPostsCount = Number(userData.posts_count ?? 0);
     if (existingPostsCount === 0) {
       userData.posts_count =
