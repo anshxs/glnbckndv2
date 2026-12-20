@@ -41,6 +41,16 @@ export async function POST(request: NextRequest) {
   });
 
   if (error) {
+    const missingTable =
+      error.code === 'PGRST205' ||
+      error.code === '42P01' ||
+      error.message.includes("Could not find the table 'public.app_error_logs'");
+    if (missingTable) {
+      return NextResponse.json(
+        { ok: false, skipped: 'table_missing' },
+        { status: 200 },
+      );
+    }
     return NextResponse.json(
       { error: 'Failed to log error', message: error.message },
       { status: 500 },
