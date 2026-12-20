@@ -93,9 +93,8 @@ export async function GET(request: NextRequest) {
     }
 
     const filtered = teams.filter((t) => {
-      const maxPlayers = Math.min(6, Math.max(2, Number(t.max_players ?? 6)));
       const cnt = countByTeam[String(t.id)] || 0;
-      return filter === 'full' ? cnt >= maxPlayers : cnt < maxPlayers;
+      return filter === 'full' ? cnt >= 4 : cnt < 4;
     });
 
     hasMore = offset + limit < filtered.length;
@@ -195,7 +194,7 @@ export async function GET(request: NextRequest) {
       ...t,
       max_players: maxPlayers,
       member_count: teamMembers.length,
-      is_full: teamMembers.length >= maxPlayers,
+      is_full: teamMembers.length >= 4,
       is_leader: String(t.leader_id) === userId,
       is_member: teamMembers.some((m) => m.user_id === userId),
       leader: usersById[String(t.leader_id)] ?? null,
