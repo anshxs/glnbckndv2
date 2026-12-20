@@ -18,15 +18,23 @@ export async function GET(request: NextRequest) {
   if (auth.response) return auth.response;
   const userId = auth.user.id;
   const { searchParams } = new URL(request.url);
-  const limit = Math.min(Math.max(parseInt(searchParams.get('limit') || '15', 10) || 15, 1), 40);
+  const hasLimitParam = searchParams.has('limit');
+  const limit = hasLimitParam
+    ? Math.min(Math.max(parseInt(searchParams.get('limit') || '15', 10) || 15, 1), 40)
+    : 0;
   const offset = Math.max(parseInt(searchParams.get('offset') || '0', 10) || 0, 0);
   const isInitialPage = offset === 0;
 
-  const teamsRes = await supabaseAdmin
+  let teamsQuery = supabaseAdmin
     .from('finder_teams')
     .select('*')
-    .order('created_at', { ascending: false })
-    .range(offset, offset + limit - 1);
+    .order('created_at', { ascending: false });
+
+  if (hasLimitParam) {
+    teamsQuery = teamsQuery.range(offset, offset + limit - 1);
+  }
+
+  const teamsRes = await teamsQuery;
 
   if (teamsRes.error) {
     return NextResponse.json(
@@ -156,7 +164,7 @@ export async function GET(request: NextRequest) {
     data: {
       teams: enrichedTeams,
       ...(isInitialPage ? { requests: enrichedRequests } : {}),
-      hasMore: teams.length === limit,
+      hasMore: hasLimitParam && teams.length === limit,
       nextOffset: offset + teams.length,
     },
   });
