@@ -18,19 +18,52 @@ export async function GET(request: NextRequest) {
   if (auth.response) return auth.response;
   const userId = auth.user.id;
   const { searchParams } = new URL(request.url);
-  const hasLimitParam = searchParams.has('limit');
-  const limit = hasLimitParam
-    ? Math.min(Math.max(parseInt(searchParams.get('limit') || '15', 10) || 15, 1), 40)
-    : 0;
+  const limit = Math.min(
+    Math.max(parseInt(searchParams.get('limit') || '15', 10) || 15, 1),
+    40,
+  );
   const offset = Math.max(parseInt(searchParams.get('offset') || '0', 10) || 0, 0);
+  const filter = (searchParams.get('filter') || 'all').trim().toLowerCase();
+  const q = (searchParams.get('q') || '').trim();
   const isInitialPage = offset === 0;
+
+  let myTeamIds: string[] | null = null;
+  if (filter === 'mine') {
+    const { data: myMemberships } = await supabaseAdmin
+      .from('finder_team_members')
+      .select('team_id')
+      .eq('user_id', userId);
+    myTeamIds = (myMemberships ?? []).map((m) => String(m.team_id));
+    if (myTeamIds.length === 0) {
+      return NextResponse.json({
+        ok: true,
+        data: {
+          teams: [],
+          ...(isInitialPage ? { requests: [] } : {}),
+          hasMore: false,
+          nextOffset: 0,
+        },
+      });
+    }
+  }
 
   let teamsQuery = supabaseAdmin
     .from('finder_teams')
     .select('*')
     .order('created_at', { ascending: false });
 
-  if (hasLimitParam) {
+  if (myTeamIds !== null) {
+    teamsQuery = teamsQuery.in('id', myTeamIds);
+  }
+  if (q) {
+    const safeQ = q.replace(/[,%()]/g, ' ').trim();
+    if (safeQ) {
+      teamsQuery = teamsQuery.or(`name.ilike.%${safeQ}%,description.ilike.%${safeQ}%`);
+    }
+  }
+
+  const needsFullScanForCapacity = filter === 'open' || filter === 'full';
+  if (!needsFullScanForCapacity) {
     teamsQuery = teamsQuery.range(offset, offset + limit - 1);
   }
 
@@ -43,7 +76,31 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const teams = teamsRes.data ?? [];
+  let teams = teamsRes.data ?? [];
+  let hasMore = !needsFullScanForCapacity && teams.length === limit;
+
+  if (needsFullScanForCapacity && teams.length > 0) {
+    const scanIds = teams.map((t) => String(t.id));
+    const { data: memberRows } = await supabaseAdmin
+      .from('finder_team_members')
+      .select('team_id')
+      .in('team_id', scanIds);
+
+    const countByTeam: Record<string, number> = {};
+    for (const r of memberRows ?? []) {
+      const tid = String(r.team_id);
+      countByTeam[tid] = (countByTeam[tid] || 0) + 1;
+    }
+
+    const filtered = teams.filter((t) => {
+      const maxPlayers = Math.min(6, Math.max(2, Number(t.max_players ?? 6)));
+      const cnt = countByTeam[String(t.id)] || 0;
+      return filter === 'full' ? cnt >= maxPlayers : cnt < maxPlayers;
+    });
+
+    hasMore = offset + limit < filtered.length;
+    teams = filtered.slice(offset, offset + limit);
+  }
   const teamIds = teams.map((t) => String(t.id));
 
   const [membersRes, reqsRes, leaderTeamsRes] = await Promise.all([
@@ -164,7 +221,7 @@ export async function GET(request: NextRequest) {
     data: {
       teams: enrichedTeams,
       ...(isInitialPage ? { requests: enrichedRequests } : {}),
-      hasMore: hasLimitParam && teams.length === limit,
+      hasMore,
       nextOffset: offset + teams.length,
     },
   });
