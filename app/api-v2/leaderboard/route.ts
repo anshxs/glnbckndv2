@@ -35,7 +35,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const withPresence = (row: Record<string, unknown>) => {
+  const withPresence = (row: Record<string, unknown>): Record<string, unknown> => {
     const lastSeenRaw = row.lastseen ? String(row.lastseen) : '';
     const lastSeenMs = lastSeenRaw ? Date.parse(lastSeenRaw) : NaN;
     const ageMinutes = Number.isFinite(lastSeenMs)
