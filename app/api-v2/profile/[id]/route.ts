@@ -150,7 +150,30 @@ export async function GET(
   }
 
   if (type === 'followers_screen') {
-    const [userRes, followersRowsRes, followingRowsRes] = await Promise.all([
+    const tab = (searchParams.get('tab')?.trim().toLowerCase() || 'both') as
+      | 'followers'
+      | 'following'
+      | 'both';
+    const rawLimit = Number(searchParams.get('limit') ?? '20');
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(Math.max(Math.trunc(rawLimit), 1), 50)
+      : 20;
+    const rawOffset = Number(searchParams.get('offset') ?? '0');
+    const offset = Number.isFinite(rawOffset)
+      ? Math.max(Math.trunc(rawOffset), 0)
+      : 0;
+    const rangeEnd = offset + limit - 1;
+
+    const loadFollowersPage = tab === 'followers' || tab === 'both';
+    const loadFollowingPage = tab === 'following' || tab === 'both';
+
+    const [
+      userRes,
+      followersCountRes,
+      followingCountRes,
+      followersRowsRes,
+      followingRowsRes,
+    ] = await Promise.all([
       supabaseAdmin
         .from('sensitive_userdata')
         .select('id, username, name, avatarurl, followercount, followingcount')
@@ -158,14 +181,28 @@ export async function GET(
         .maybeSingle(),
       supabaseAdmin
         .from('followers')
-        .select('follower_id, created_at')
-        .eq('following_id', targetUserId)
-        .order('created_at', { ascending: false }),
+        .select('id', { count: 'exact', head: true })
+        .eq('following_id', targetUserId),
       supabaseAdmin
         .from('followers')
-        .select('following_id, created_at')
-        .eq('follower_id', targetUserId)
-        .order('created_at', { ascending: false }),
+        .select('id', { count: 'exact', head: true })
+        .eq('follower_id', targetUserId),
+      loadFollowersPage
+        ? supabaseAdmin
+            .from('followers')
+            .select('follower_id, created_at')
+            .eq('following_id', targetUserId)
+            .order('created_at', { ascending: false })
+            .range(offset, rangeEnd)
+        : Promise.resolve({ data: [] as { follower_id?: unknown; created_at?: unknown }[] }),
+      loadFollowingPage
+        ? supabaseAdmin
+            .from('followers')
+            .select('following_id, created_at')
+            .eq('follower_id', targetUserId)
+            .order('created_at', { ascending: false })
+            .range(offset, rangeEnd)
+        : Promise.resolve({ data: [] as { following_id?: unknown; created_at?: unknown }[] }),
     ]);
 
     const followerIds = (followersRowsRes.data ?? [])
@@ -226,13 +263,17 @@ export async function GET(
         })
         .filter(Boolean);
 
+    const followersRawCount = (followersRowsRes.data ?? []).length;
+    const followingRawCount = (followingRowsRes.data ?? []).length;
+    const totalFollowers = followersCountRes.count ?? followersRawCount;
+    const totalFollowing = followingCountRes.count ?? followingRawCount;
     const followers = hydrateList(followersRowsRes.data ?? [], 'follower_id');
     const following = hydrateList(followingRowsRes.data ?? [], 'following_id');
     const headerUserData = userRes.data
       ? {
           ...(userRes.data as Record<string, unknown>),
-          followercount: followers.length,
-          followingcount: following.length,
+          followercount: totalFollowers,
+          followingcount: totalFollowing,
         }
       : null;
 
@@ -242,6 +283,14 @@ export async function GET(
         userData: headerUserData,
         followers,
         following,
+        hasMoreFollowers:
+          loadFollowersPage &&
+          followersRawCount >= limit &&
+          offset + followersRawCount < totalFollowers,
+        hasMoreFollowing:
+          loadFollowingPage &&
+          followingRawCount >= limit &&
+          offset + followingRawCount < totalFollowing,
       },
     });
   }
