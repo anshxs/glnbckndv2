@@ -24,16 +24,31 @@ export async function GET(request: NextRequest) {
   );
   const offset = Math.max(parseInt(searchParams.get('offset') || '0', 10) || 0, 0);
   const filter = (searchParams.get('filter') || 'all').trim().toLowerCase();
+  const targetUserId = (searchParams.get('userId') || '').trim();
   const q = (searchParams.get('q') || '').trim();
   const isInitialPage = offset === 0;
 
   let myTeamIds: string[] | null = null;
-  if (filter === 'mine') {
-    const { data: myMemberships } = await supabaseAdmin
-      .from('finder_team_members')
-      .select('team_id')
-      .eq('user_id', userId);
-    myTeamIds = (myMemberships ?? []).map((m) => String(m.team_id));
+  if (targetUserId || filter === 'mine') {
+    const memberLookupUserId = targetUserId || userId;
+    const [{ data: myMemberships }, { data: ledTeams }] = await Promise.all([
+      supabaseAdmin
+        .from('finder_team_members')
+        .select('team_id')
+        .eq('user_id', memberLookupUserId),
+      supabaseAdmin
+        .from('finder_teams')
+        .select('id')
+        .eq('leader_id', memberLookupUserId),
+    ]);
+    const idSet = new Set<string>();
+    for (const m of myMemberships ?? []) {
+      if (m.team_id) idSet.add(String(m.team_id));
+    }
+    for (const t of ledTeams ?? []) {
+      if (t.id) idSet.add(String(t.id));
+    }
+    myTeamIds = Array.from(idSet);
     if (myTeamIds.length === 0) {
       return NextResponse.json({
         ok: true,
