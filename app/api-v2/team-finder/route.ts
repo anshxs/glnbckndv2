@@ -211,7 +211,9 @@ export async function GET(request: NextRequest) {
       member_count: teamMembers.length,
       is_full: teamMembers.length >= 4,
       is_leader: String(t.leader_id) === userId,
-      is_member: teamMembers.some((m) => m.user_id === userId),
+      is_member:
+        String(t.leader_id) === userId ||
+        teamMembers.some((m) => m.user_id === userId),
       leader: usersById[String(t.leader_id)] ?? null,
       members: teamMembers,
     };
@@ -288,11 +290,27 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    await supabaseAdmin.from('finder_team_members').insert({
-      team_id: team.id,
-      user_id: userId,
-      role: 'leader',
-    });
+    const { error: memberErr } = await supabaseAdmin
+      .from('finder_team_members')
+      .upsert(
+        {
+          team_id: team.id,
+          user_id: userId,
+          role: 'leader',
+        },
+        { onConflict: 'team_id,user_id' },
+      );
+
+    if (memberErr) {
+      await supabaseAdmin.from('finder_teams').delete().eq('id', team.id);
+      return NextResponse.json(
+        {
+          error: 'Failed to initialize team leader membership',
+          message: memberErr.message,
+        },
+        { status: 500 },
+      );
+    }
 
     return NextResponse.json({ ok: true, data: { team } });
   }
