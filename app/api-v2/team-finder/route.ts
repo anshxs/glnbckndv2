@@ -92,7 +92,45 @@ export async function GET(request: NextRequest) {
   }
 
   let teams = teamsRes.data ?? [];
-  let hasMore = !needsFullScanForCapacity && teams.length === limit;
+  const basePageLength = teams.length;
+  let hasMore = !needsFullScanForCapacity && basePageLength === limit;
+
+  // Always include the authenticated user's own teams (even if older than the
+  // newest 15) on the initial unfiltered page so already-pushed clients calling
+  // GET /api-v2/team-finder without filter=mine never lose older teams on the
+  // tournament registration screen.
+  if (isInitialPage && !targetUserId && filter === 'all' && !q) {
+    const [{ data: ownMemberships }, { data: ownLedTeams }] = await Promise.all([
+      supabaseAdmin
+        .from('finder_team_members')
+        .select('team_id')
+        .eq('user_id', userId),
+      supabaseAdmin
+        .from('finder_teams')
+        .select('id')
+        .eq('leader_id', userId),
+    ]);
+    const existingPageIds = new Set(teams.map((t) => String(t.id)));
+    const missingOwnIds = new Set<string>();
+    for (const m of ownMemberships ?? []) {
+      const tid = m.team_id ? String(m.team_id) : '';
+      if (tid && !existingPageIds.has(tid)) missingOwnIds.add(tid);
+    }
+    for (const t of ownLedTeams ?? []) {
+      const tid = t.id ? String(t.id) : '';
+      if (tid && !existingPageIds.has(tid)) missingOwnIds.add(tid);
+    }
+    if (missingOwnIds.size > 0) {
+      const { data: missingOwnTeams } = await supabaseAdmin
+        .from('finder_teams')
+        .select('*')
+        .in('id', Array.from(missingOwnIds))
+        .order('created_at', { ascending: false });
+      if (missingOwnTeams && missingOwnTeams.length > 0) {
+        teams = [...missingOwnTeams, ...teams];
+      }
+    }
+  }
 
   if (needsFullScanForCapacity && teams.length > 0) {
     const scanIds = teams.map((t) => String(t.id));
@@ -238,7 +276,7 @@ export async function GET(request: NextRequest) {
       teams: enrichedTeams,
       ...(isInitialPage ? { requests: enrichedRequests } : {}),
       hasMore,
-      nextOffset: offset + teams.length,
+      nextOffset: offset + basePageLength,
     },
   });
 }
