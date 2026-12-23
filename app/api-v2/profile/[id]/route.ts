@@ -32,7 +32,7 @@ export async function GET(
     const { data, error } = await supabaseAdmin
       .from('user_game_profiles')
       .select(
-        'game_id, player_uid, player_name, game:games(id, name, slug, icon_url)',
+        'game_id, player_uid, player_name, hud_code, hud_layout, game:games(id, name, slug, icon_url)',
       )
       .eq('user_id', targetUserId);
     if (error) {
@@ -73,7 +73,7 @@ export async function GET(
 
     let query = supabaseAdmin
       .from('community_messages')
-      .select('id, text, image_url, image_urls, likes, comments, created_at')
+      .select('id, user_id, text, image_url, image_urls, poll_data, likes, comments, created_at')
       .eq('user_id', targetUserId)
       .is('organization_id', null);
 
@@ -91,7 +91,68 @@ export async function GET(
         { status: 500 },
       );
     }
-    return NextResponse.json({ ok: true, data: data ?? [] });
+    const postRows = (data ?? []) as Array<Record<string, unknown>>;
+    const pollIds = postRows
+      .filter((r) => r.poll_data && typeof r.poll_data === 'object')
+      .map((r) => String(r.id ?? ''))
+      .filter(Boolean);
+    const votesByMsg = new Map<
+      string,
+      Array<{ user_id: string; option_ids: string[] }>
+    >();
+    if (pollIds.length > 0) {
+      const { data: voteRows, error: voteErr } = await supabaseAdmin
+        .from('community_poll_votes')
+        .select('message_id, user_id, option_ids')
+        .in('message_id', pollIds);
+      if (!voteErr) {
+        for (const v of voteRows ?? []) {
+          const mid = v.message_id ? String(v.message_id) : '';
+          if (!mid) continue;
+          const list = votesByMsg.get(mid) ?? [];
+          list.push({
+            user_id: String(v.user_id ?? ''),
+            option_ids: Array.isArray(v.option_ids)
+              ? v.option_ids.map((x) => String(x))
+              : [],
+          });
+          votesByMsg.set(mid, list);
+        }
+      }
+    }
+    const hydratedPosts = postRows.map((p) => {
+      if (!p.poll_data || typeof p.poll_data !== 'object') return p;
+      const poll = p.poll_data as {
+        options?: Array<{ id?: unknown }>;
+        results_public?: boolean;
+      };
+      const mid = String(p.id ?? '');
+      const canSeeResults =
+        poll.results_public !== false || String(p.user_id ?? '') === currentUserId;
+      const list = votesByMsg.get(mid) ?? [];
+      const myVote = list.find((v) => v.user_id === currentUserId);
+      const countsByOption: Record<string, number> = {};
+      if (canSeeResults && Array.isArray(poll.options)) {
+        for (const opt of poll.options) {
+          if (opt.id != null) countsByOption[String(opt.id)] = 0;
+        }
+        for (const v of list) {
+          for (const oid of v.option_ids) {
+            if (oid in countsByOption) countsByOption[oid] += 1;
+          }
+        }
+      }
+      return {
+        ...p,
+        poll_summary: {
+          myVoteOptionIds: myVote?.option_ids ?? [],
+          totalVotes: list.length,
+          countsByOption: canSeeResults ? countsByOption : {},
+          canSeeResults,
+        },
+      };
+    });
+    return NextResponse.json({ ok: true, data: hydratedPosts });
   }
 
   if (type === 'mutual') {

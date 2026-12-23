@@ -201,7 +201,7 @@ export async function GET(request: NextRequest) {
     .map((m) => m.id?.toString())
     .filter((id): id is string => Boolean(id));
 
-  const [usersRes, orgsRes, likesRes] = await Promise.all([
+  const [usersRes, orgsRes, likesRes, pollVotesRes] = await Promise.all([
     userIds.length > 0
       ? supabaseAdmin
           .from('sensitive_userdata')
@@ -209,42 +209,120 @@ export async function GET(request: NextRequest) {
             'id, name, avatarurl, username, rank, is_bluetick, is_redtick, primary_game:games!sensitive_userdata_primary_game_id_fkey(icon_url)',
           )
           .in('id', userIds)
-      : Promise.resolve({ data: [] }),
+      : Promise.resolve({ data: [] as Array<Record<string, unknown>> }),
     orgIds.length > 0
       ? supabaseAdmin
           .from('organizations')
           .select('id, name, logo_url, is_verified')
           .in('id', orgIds)
-      : Promise.resolve({ data: [] }),
+      : Promise.resolve({ data: [] as Array<Record<string, unknown>> }),
     messageIds.length > 0
       ? supabaseAdmin
           .from('community_likes')
           .select('message_id')
           .eq('user_id', userId)
           .in('message_id', messageIds)
-      : Promise.resolve({ data: [] }),
+      : Promise.resolve({ data: [] as Array<{ message_id: string | null }> }),
+    (() => {
+      const pollIds = messagesData
+        .filter((m) => m.poll_data && typeof m.poll_data === 'object')
+        .map((m) => String(m.id ?? ''))
+        .filter(Boolean);
+      if (pollIds.length === 0) {
+        return Promise.resolve({
+          data: [] as Array<{
+            message_id?: string | null;
+            user_id?: string | null;
+            option_ids?: unknown;
+          }>,
+          error: null,
+        });
+      }
+      return supabaseAdmin
+        .from('community_poll_votes')
+        .select('message_id, user_id, option_ids')
+        .in('message_id', pollIds);
+    })(),
   ]);
 
   const usersMap = new Map<string, unknown>();
   for (const u of usersRes.data ?? []) {
-    if (u.id) usersMap.set(String(u.id), u);
+    const row = u as Record<string, unknown>;
+    if (row.id) usersMap.set(String(row.id), row);
   }
   const orgsMap = new Map<string, unknown>();
   for (const o of orgsRes.data ?? []) {
-    if (o.id) orgsMap.set(String(o.id), o);
+    const row = o as Record<string, unknown>;
+    if (row.id) orgsMap.set(String(row.id), row);
   }
   const likedIds = new Set(
     (likesRes.data ?? []).map((l) => String(l.message_id ?? '')),
   );
 
-  const enriched = messagesData.map((m) => ({
-    ...m,
-    sensitive_userdata: m.user_id ? usersMap.get(String(m.user_id)) ?? null : null,
-    organization: m.organization_id
-      ? orgsMap.get(String(m.organization_id)) ?? null
-      : null,
-    is_liked: likedIds.has(String(m.id ?? '')),
-  }));
+  // Aggregate poll vote counts & current user's vote per poll message
+  const votesByMessage = new Map<
+    string,
+    Array<{ user_id: string; option_ids: string[] }>
+  >();
+  if (!pollVotesRes.error) {
+    for (const v of pollVotesRes.data ?? []) {
+      const mid = v.message_id ? String(v.message_id) : '';
+      if (!mid) continue;
+      const uid = v.user_id ? String(v.user_id) : '';
+      const oids = Array.isArray(v.option_ids)
+        ? v.option_ids.map((x) => String(x))
+        : [];
+      const list = votesByMessage.get(mid) ?? [];
+      list.push({ user_id: uid, option_ids: oids });
+      votesByMessage.set(mid, list);
+    }
+  }
+
+  const enriched = messagesData.map((m) => {
+    const mid = String(m.id ?? '');
+    let pollSummary: Record<string, unknown> | null = null;
+    if (m.poll_data && typeof m.poll_data === 'object') {
+      const poll = m.poll_data as {
+        options?: Array<{ id?: unknown }>;
+        results_public?: boolean;
+      };
+      const isAuthor = String(m.user_id ?? '') === userId;
+      const canSeeResults = poll.results_public !== false || isAuthor;
+      const list = votesByMessage.get(mid) ?? [];
+      const myVote = list.find((v) => v.user_id === userId);
+      const countsByOption: Record<string, number> = {};
+      if (canSeeResults && Array.isArray(poll.options)) {
+        for (const opt of poll.options) {
+          if (opt.id != null) countsByOption[String(opt.id)] = 0;
+        }
+        for (const v of list) {
+          for (const oid of v.option_ids) {
+            if (oid in countsByOption) {
+              countsByOption[oid] += 1;
+            }
+          }
+        }
+      }
+      pollSummary = {
+        myVoteOptionIds: myVote?.option_ids ?? [],
+        totalVotes: list.length,
+        countsByOption: canSeeResults ? countsByOption : {},
+        canSeeResults,
+      };
+    }
+
+    return {
+      ...m,
+      sensitive_userdata: m.user_id
+        ? (usersMap.get(String(m.user_id)) ?? null)
+        : null,
+      organization: m.organization_id
+        ? (orgsMap.get(String(m.organization_id)) ?? null)
+        : null,
+      is_liked: likedIds.has(mid),
+      ...(pollSummary ? { poll_summary: pollSummary } : {}),
+    };
+  });
 
   return NextResponse.json({ ok: true, data: enriched });
 }
@@ -261,16 +339,57 @@ export async function POST(request: NextRequest) {
     text?: string;
     imageUrls?: string[];
     organizationId?: string | null;
+    pollData?: {
+      question?: string;
+      options?: Array<{ id?: string; text?: string }>;
+      results_public?: boolean;
+      theme?: string;
+      style?: string;
+      allow_multiple?: boolean;
+      expires_at?: string | null;
+    } | null;
   }>(request);
 
   const urls = Array.isArray(body.imageUrls)
     ? body.imageUrls.map((u) => String(u).trim()).filter(Boolean)
     : [];
-  const text = (body.text ?? '').trim();
+  let normalizedPoll: Record<string, unknown> | null = null;
+  if (body.pollData && typeof body.pollData === 'object') {
+    const question = String(body.pollData.question ?? '').trim().slice(0, 220);
+    const rawOptions = Array.isArray(body.pollData.options)
+      ? body.pollData.options
+      : [];
+    const options = rawOptions
+      .map((o, idx) => ({
+        id: String(o?.id ?? `opt_${idx + 1}`).trim(),
+        text: String(o?.text ?? '').trim().slice(0, 80),
+      }))
+      .filter((o) => o.id && o.text)
+      .slice(0, 6);
+    if (!question || options.length < 2) {
+      return NextResponse.json(
+        { error: 'Poll needs a question and at least 2 options' },
+        { status: 400 },
+      );
+    }
+    normalizedPoll = {
+      question,
+      options,
+      results_public: body.pollData.results_public !== false,
+      theme: String(body.pollData.theme ?? 'minimal').trim() || 'minimal',
+      style: String(body.pollData.style ?? 'bars').trim() || 'bars',
+      allow_multiple: body.pollData.allow_multiple === true,
+      expires_at: body.pollData.expires_at ?? null,
+    };
+  }
 
-  if (urls.length === 0) {
+  const rawText = (body.text ?? '').trim();
+  const text =
+    rawText || (normalizedPoll ? String(normalizedPoll.question) : '');
+
+  if (urls.length === 0 && !normalizedPoll) {
     return NextResponse.json(
-      { error: 'Please add an image to create a post' },
+      { error: 'Please add an image or poll to create a post' },
       { status: 400 },
     );
   }
@@ -293,11 +412,14 @@ export async function POST(request: NextRequest) {
   const insertPayload: Record<string, unknown> = {
     user_id: userId,
     text,
-    image_url: urls[0],
+    image_url: urls.length > 0 ? urls[0] : null,
     image_urls: urls,
     created_at: now,
     updated_at: now,
   };
+  if (normalizedPoll) {
+    insertPayload.poll_data = normalizedPoll;
+  }
   if (body.organizationId?.trim()) {
     insertPayload.organization_id = body.organizationId.trim();
   }
