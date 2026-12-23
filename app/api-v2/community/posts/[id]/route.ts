@@ -47,19 +47,25 @@ export async function GET(
   const authorId = searchParams.get('authorId')?.trim();
 
   const [
+    postRes,
     authorRes,
     myLikeRes,
     likesCountRes,
     commentsRes,
     repliesRes,
   ] = await Promise.all([
+    supabaseAdmin
+      .from('community_messages')
+      .select('id, user_id, text, image_url, image_urls, poll_data, created_at')
+      .eq('id', postId)
+      .maybeSingle(),
     authorId
       ? supabaseAdmin
           .from('sensitive_userdata')
           .select('id, username, name, avatarurl, is_bluetick, is_redtick')
           .eq('id', authorId)
           .maybeSingle()
-      : Promise.resolve({ data: null }),
+      : Promise.resolve({ data: null as Record<string, unknown> | null }),
     supabaseAdmin
       .from('community_likes')
       .select('id')
@@ -131,9 +137,62 @@ export async function GET(
     .map((l) => l.comment_id?.toString())
     .filter((id): id is string => Boolean(id));
 
+  const postRow = (postRes.error ? null : postRes.data) as Record<
+    string,
+    unknown
+  > | null;
+  let pollSummary: Record<string, unknown> | null = null;
+  if (postRow?.poll_data && typeof postRow.poll_data === 'object') {
+    const poll = postRow.poll_data as {
+      options?: Array<{ id?: unknown }>;
+      results_public?: boolean;
+    };
+    const canSeeResults =
+      poll.results_public !== false ||
+      String(postRow.user_id ?? '') === userId;
+    const { data: votes, error: votesErr } = await supabaseAdmin
+      .from('community_poll_votes')
+      .select('user_id, option_ids')
+      .eq('message_id', postId);
+    if (!votesErr) {
+      const list = (votes ?? []) as Array<{
+        user_id?: string | null;
+        option_ids?: unknown;
+      }>;
+      const myVote = list.find((v) => String(v.user_id ?? '') === userId);
+      const countsByOption: Record<string, number> = {};
+      if (canSeeResults && Array.isArray(poll.options)) {
+        for (const opt of poll.options) {
+          if (opt.id != null) countsByOption[String(opt.id)] = 0;
+        }
+        for (const v of list) {
+          const ids = Array.isArray(v.option_ids) ? v.option_ids : [];
+          for (const oid of ids) {
+            const key = String(oid);
+            if (key in countsByOption) countsByOption[key] += 1;
+          }
+        }
+      }
+      pollSummary = {
+        myVoteOptionIds: Array.isArray(myVote?.option_ids)
+          ? myVote.option_ids.map((x) => String(x))
+          : [],
+        totalVotes: list.length,
+        countsByOption: canSeeResults ? countsByOption : {},
+        canSeeResults,
+      };
+    }
+  }
+
   return NextResponse.json({
     ok: true,
     data: {
+      post: postRow
+        ? {
+            ...postRow,
+            ...(pollSummary ? { poll_summary: pollSummary } : {}),
+          }
+        : null,
       postAuthor: authorRes.data ?? null,
       isLiked: myLikeRes.data != null,
       likesCount: likesCountRes.count ?? 0,
