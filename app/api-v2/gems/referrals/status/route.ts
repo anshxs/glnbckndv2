@@ -17,10 +17,16 @@ export async function POST(request: NextRequest) {
     const maintenanceResponse = await blockApiV2IfMaintenance();
     if (maintenanceResponse) return maintenanceResponse;
 
-    const { data, error } = await supabaseAdmin.rpc(
-      'get_referral_status_for_user',
-      { p_user_id: auth.user.id },
-    );
+    const [{ data, error }, { data: userRow }] = await Promise.all([
+      supabaseAdmin.rpc('get_referral_status_for_user', {
+        p_user_id: auth.user.id,
+      }),
+      supabaseAdmin
+        .from('sensitive_userdata')
+        .select('is_greentick')
+        .eq('id', auth.user.id)
+        .maybeSingle(),
+    ]);
 
     if (error) {
       return NextResponse.json(
@@ -29,21 +35,29 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const enriched =
+      data && typeof data === 'object'
+        ? {
+            ...(data as Record<string, unknown>),
+            is_greentick: Boolean(userRow?.is_greentick),
+          }
+        : data;
+
     if (
-      data &&
-      typeof data === 'object' &&
-      'referrals' in data &&
-      Array.isArray((data as { referrals?: unknown[] }).referrals)
+      enriched &&
+      typeof enriched === 'object' &&
+      'referrals' in enriched &&
+      Array.isArray((enriched as { referrals?: unknown[] }).referrals)
     ) {
-      (data as { referrals: unknown[] }).referrals = (
-        data as { referrals: unknown[] }
+      (enriched as { referrals: unknown[] }).referrals = (
+        enriched as { referrals: unknown[] }
       ).referrals.slice(0, 20);
     }
 
     return NextResponse.json({
       apiVersion: 'v2',
       authenticated: true,
-      data,
+      data: enriched,
       userId: auth.user.id,
     });
   } catch (error) {

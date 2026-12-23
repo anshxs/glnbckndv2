@@ -54,7 +54,52 @@ const supabase = createClient(SUPABASE_URL, SERVICE_KEY, {
 });
 
 const urlCache = new Map();
+const existingHashToUrl = new Map();
 const IMAGEKIT_URL_RE = /https?:\/\/ik\.imagekit\.io\/[^\s"'<>\\)]+/g;
+
+/**
+ * Indexes all files already uploaded under `migrated/*` in Supabase Storage
+ * by their 16-char SHA-1 filename hash so tables like `user_notifications`
+ * reuse already-migrated avatars/posts/sparks with ZERO duplicate uploads.
+ */
+async function indexExistingMigratedFiles() {
+  if (DRY_RUN) return;
+  try {
+    const { data: folders, error } = await supabase.storage
+      .from(BUCKET)
+      .list('migrated', { limit: 1000 });
+    if (error || !folders) return;
+
+    for (const entry of folders) {
+      const folderName = entry.name;
+      if (!folderName) continue;
+      let offset = 0;
+      const limit = 1000;
+      while (true) {
+        const { data: files, error: listErr } = await supabase.storage
+          .from(BUCKET)
+          .list(`migrated/${folderName}`, { limit, offset });
+        if (listErr || !files || files.length === 0) break;
+        for (const f of files) {
+          const match = f.name?.match(/^([0-9a-f]{16})\./i);
+          if (!match) continue;
+          const hash = match[1].toLowerCase();
+          if (existingHashToUrl.has(hash)) continue;
+          const storagePath = `migrated/${folderName}/${f.name}`;
+          const { data } = supabase.storage.from(BUCKET).getPublicUrl(storagePath);
+          if (data?.publicUrl) {
+            existingHashToUrl.set(hash, data.publicUrl);
+          }
+        }
+        if (files.length < limit) break;
+        offset += limit;
+      }
+    }
+    console.log(`Indexed ${existingHashToUrl.size} already-migrated files in Storage (will reuse without re-uploading).`);
+  } catch (e) {
+    console.warn('[WARN] Could not index existing migrated files:', e.message);
+  }
+}
 
 function cleanImageKitUrl(raw) {
   try {
@@ -85,8 +130,16 @@ async function migrateUrl(rawUrl, folder) {
   if (urlCache.has(sourceUrl)) return urlCache.get(sourceUrl);
 
   const hash = crypto.createHash('sha1').update(sourceUrl).digest('hex').slice(0, 16);
+
+  // Reuse an already-uploaded file with the same URL hash from ANY table folder!
+  if (existingHashToUrl.has(hash)) {
+    const existingUrl = existingHashToUrl.get(hash);
+    urlCache.set(sourceUrl, existingUrl);
+    return existingUrl;
+  }
+
   if (DRY_RUN) {
-    const fakeUrl = `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/migrated/${folder}/${hash}`;
+    const fakeUrl = `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/migrated/all/${hash}`;
     urlCache.set(sourceUrl, fakeUrl);
     return fakeUrl;
   }
@@ -98,7 +151,7 @@ async function migrateUrl(rawUrl, folder) {
   const contentType = res.headers.get('content-type') || 'application/octet-stream';
   const ext = guessExt(contentType, sourceUrl);
   const buffer = Buffer.from(await res.arrayBuffer());
-  const storagePath = `migrated/${folder}/${hash}.${ext}`;
+  const storagePath = `migrated/all/${hash}.${ext}`;
 
   const { error: uploadErr } = await supabase.storage
     .from(BUCKET)
@@ -112,6 +165,7 @@ async function migrateUrl(rawUrl, folder) {
   }
 
   const { data } = supabase.storage.from(BUCKET).getPublicUrl(storagePath);
+  existingHashToUrl.set(hash, data.publicUrl);
   urlCache.set(sourceUrl, data.publicUrl);
   return data.publicUrl;
 }
@@ -123,6 +177,18 @@ async function migrateUrl(rawUrl, folder) {
 async function replaceImageKitDeep(value, folder, contextLabel) {
   if (typeof value === 'string') {
     if (!value.includes('ik.imagekit.io')) return { value, count: 0 };
+    const trimmed = value.trim();
+    // If the entire string is a single ImageKit URL (no whitespace), migrate it
+    // directly so characters like parentheses `(1)` or apostrophes `'` aren't truncated.
+    if (/^https?:\/\/ik\.imagekit\.io\/\S+$/.test(trimmed)) {
+      try {
+        const replacement = await migrateUrl(trimmed, folder);
+        return { value: value.replace(trimmed, replacement), count: 1 };
+      } catch (e) {
+        console.warn(`[ERR] ${contextLabel}: ${e.message}`);
+        return { value, count: 0 };
+      }
+    }
     const matches = value.match(IMAGEKIT_URL_RE);
     if (!matches || matches.length === 0) return { value, count: 0 };
 
@@ -237,6 +303,7 @@ async function ensureBucket() {
 }
 
 async function processTable({ table, pkCol, scanCols }) {
+  if (table.endsWith('_view')) return;
   const selectCols = [pkCol, ...scanCols].join(',');
   const pageSize = 200;
   let offset = 0;
@@ -290,6 +357,7 @@ async function processTable({ table, pkCol, scanCols }) {
             .update(patch)
             .eq(pkCol, pkVal);
           if (updErr) {
+            if (/cannot update view/i.test(updErr.message)) return;
             console.warn(`[UPDATE ERR] ${table}(${pkVal}): ${updErr.message}`);
             continue;
           }
@@ -310,6 +378,7 @@ async function processTable({ table, pkCol, scanCols }) {
 }
 
 await ensureBucket();
+await indexExistingMigratedFiles();
 const tables = await discoverTables();
 console.log(`Scanning ${tables.length} tables in public schema${DRY_RUN ? ' (DRY RUN)' : ''}...`);
 for (const t of tables) {
