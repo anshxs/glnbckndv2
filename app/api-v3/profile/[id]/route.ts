@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 
+import { enrichVideoRecords } from '@/lib/algorithm';
 import {
   blockApiV2IfMaintenance,
   requireApiV2Auth,
@@ -93,11 +94,11 @@ export async function GET(
         .is('organization_id', null)
         .order('created_at', { ascending: false })
         .limit(30),
+      // Note: sparks_videos has no `tags` column (tags live in sparks_video_tags).
+      // We select '*' and enrich via enrichVideoRecords below for tags, org, likes & signed playback URLs.
       supabaseAdmin
         .from('sparks_videos')
-        .select(
-          'id, creator_id, video_url, thumbnail_url, caption, duration_ms, category, view_count, like_count, comment_count, share_count, save_count, created_at, tags, game_ids, status, visibility',
-        )
+        .select('*')
         .eq('creator_id', targetUserId)
         .eq('status', 'active')
         .order('created_at', { ascending: false })
@@ -135,7 +136,7 @@ export async function GET(
             .eq('follower_id', currentUserId)
             .eq('following_id', targetUserId)
             .maybeSingle()
-        : Promise.resolve({ data: null }),
+        : Promise.resolve({ data: null as { id: string } | null }),
       !isSelf
         ? supabaseAdmin
             .from('blocked_users')
@@ -143,19 +144,19 @@ export async function GET(
             .eq('blocker_id', currentUserId)
             .eq('blocked_id', targetUserId)
             .maybeSingle()
-        : Promise.resolve({ data: null }),
+        : Promise.resolve({ data: null as { id: string } | null }),
       !isSelf
         ? supabaseAdmin
             .from('followers')
             .select('following_id')
             .eq('follower_id', currentUserId)
-        : Promise.resolve({ data: [] }),
+        : Promise.resolve({ data: [] as Array<{ following_id: string | null }> }),
       !isSelf
         ? supabaseAdmin
             .from('followers')
             .select('follower_id')
             .eq('following_id', targetUserId)
-        : Promise.resolve({ data: [] }),
+        : Promise.resolve({ data: [] as Array<{ follower_id: string | null }> }),
     ]);
 
     if (userRes.error) {
@@ -175,12 +176,13 @@ export async function GET(
     if (!isSelf) {
       const myFollowing = new Set(
         (myFollowingRes.data ?? [])
-          .map((r) => (r as { following_id?: unknown }).following_id?.toString())
+          .map((r) => (r.following_id ? String(r.following_id) : null))
           .filter((v): v is string => Boolean(v)),
       );
       const mutualIds = (targetFollowersRes.data ?? [])
-        .map((r) => (r as { follower_id?: unknown }).follower_id?.toString())
-        .filter((v): v is string => Boolean(v) && myFollowing.has(v));
+        .map((r) => (r.follower_id ? String(r.follower_id) : null))
+        .filter((v): v is string => typeof v === 'string' && v.length > 0)
+        .filter((v) => myFollowing.has(v));
       mutualTotal = mutualIds.length;
       const previewIds = mutualIds.slice(0, 3);
       if (previewIds.length > 0) {
@@ -200,17 +202,21 @@ export async function GET(
 
     // 2. Hydrate user's teams (member or leader)
     const teamIdSet = new Set<string>();
-    for (const m of myTeamMembershipsRes.data ?? []) {
-      if (m.team_id) teamIdSet.add(String(m.team_id));
+    if (!myTeamMembershipsRes.error) {
+      for (const m of myTeamMembershipsRes.data ?? []) {
+        if (m.team_id) teamIdSet.add(String(m.team_id));
+      }
     }
-    for (const t of ledTeamsRes.data ?? []) {
-      if (t.id) teamIdSet.add(String(t.id));
+    if (!ledTeamsRes.error) {
+      for (const t of ledTeamsRes.data ?? []) {
+        if (t.id) teamIdSet.add(String(t.id));
+      }
     }
 
     let teams: Record<string, unknown>[] = [];
     if (teamIdSet.size > 0) {
       const teamIds = Array.from(teamIdSet);
-      const [{ data: teamRows }, { data: teamMemberRows }] = await Promise.all([
+      const [teamRowsRes, teamMemberRowsRes] = await Promise.all([
         supabaseAdmin
           .from('finder_teams')
           .select('*')
@@ -223,11 +229,17 @@ export async function GET(
           .order('joined_at', { ascending: true }),
       ]);
 
+      const teamRows = (teamRowsRes.data ?? []) as Record<string, unknown>[];
+      const teamMemberRows = (teamMemberRowsRes.data ?? []) as Record<
+        string,
+        unknown
+      >[];
+
       const memberUserIds = new Set<string>();
-      for (const t of teamRows ?? []) {
+      for (const t of teamRows) {
         if (t.leader_id) memberUserIds.add(String(t.leader_id));
       }
-      for (const m of teamMemberRows ?? []) {
+      for (const m of teamMemberRows) {
         if (m.user_id) memberUserIds.add(String(m.user_id));
       }
 
@@ -250,7 +262,7 @@ export async function GET(
       }
 
       const membersByTeam: Record<string, Record<string, unknown>[]> = {};
-      for (const m of teamMemberRows ?? []) {
+      for (const m of teamMemberRows) {
         const tid = String(m.team_id);
         const uid = String(m.user_id);
         (membersByTeam[tid] ??= []).push({
@@ -263,8 +275,9 @@ export async function GET(
         });
       }
 
-      teams = (teamRows ?? []).map((t) => {
+      teams = teamRows.map((t) => {
         const tid = String(t.id);
+        const leaderId = String(t.leader_id ?? '');
         const tMembers = membersByTeam[tid] ?? [];
         const maxPlayers = Math.min(6, Math.max(2, Number(t.max_players ?? 6)));
         return {
@@ -272,30 +285,39 @@ export async function GET(
           max_players: maxPlayers,
           member_count: tMembers.length,
           is_full: tMembers.length >= 4,
-          is_leader: String(t.leader_id) === currentUserId,
+          is_leader: leaderId === currentUserId,
           is_member:
-            String(t.leader_id) === currentUserId ||
+            leaderId === currentUserId ||
             tMembers.some((m) => m.user_id === currentUserId),
-          leader: memberProfiles[String(t.leader_id)] ?? null,
+          leader: memberProfiles[leaderId] ?? null,
           members: tMembers,
         };
       });
     }
 
     const userData = userRes.data as Record<string, unknown>;
-    const creatorMeta = {
-      id: targetUserId,
-      username: userData.username ?? null,
-      name: userData.name ?? null,
-      avatar_url: userData.avatarurl ?? null,
-      is_bluetick: userData.is_bluetick === true,
-      is_redtick: userData.is_redtick === true,
-    };
-
-    const sparks = (sparksRes.data ?? []).map((s) => ({
-      ...s,
-      creator: creatorMeta,
-    }));
+    const rawSparks = !sparksRes.error ? (sparksRes.data ?? []) : [];
+    let sparks: unknown[] = [];
+    if (rawSparks.length > 0) {
+      try {
+        sparks = await enrichVideoRecords(rawSparks, currentUserId);
+      } catch (enrichErr) {
+        console.warn('[api-v3/profile/[id]] enrichVideoRecords fallback:', enrichErr);
+        const creatorMeta = {
+          id: targetUserId,
+          username: userData.username ?? null,
+          name: userData.name ?? null,
+          avatarurl: userData.avatarurl ?? null,
+          is_bluetick: userData.is_bluetick === true,
+          is_redtick: userData.is_redtick === true,
+        };
+        sparks = rawSparks.map((s) => ({
+          ...(s as Record<string, unknown>),
+          creator: creatorMeta,
+          tags: [],
+        }));
+      }
+    }
 
     return NextResponse.json(
       {
@@ -313,14 +335,18 @@ export async function GET(
           isBlocked: Boolean(blockStatusRes.data),
           mutualFollowers,
           mutualTotal,
-          gameProfiles: gameProfilesRes.data ?? [],
-          posts: postsRes.data ?? [],
+          gameProfiles: gameProfilesRes.error ? [] : (gameProfilesRes.data ?? []),
+          posts: postsRes.error ? [] : (postsRes.data ?? []),
           sparks,
           teams,
-          stories: storiesRes.data ?? [],
+          stories: storiesRes.error ? [] : (storiesRes.data ?? []),
           cosmetics: {
-            avatarFrameId: cosmeticsRes.data?.avatar_frame_id ?? null,
-            profileThemeId: cosmeticsRes.data?.profile_theme_id ?? null,
+            avatarFrameId: cosmeticsRes.error
+              ? null
+              : (cosmeticsRes.data?.avatar_frame_id ?? null),
+            profileThemeId: cosmeticsRes.error
+              ? null
+              : (cosmeticsRes.data?.profile_theme_id ?? null),
           },
         },
       },
