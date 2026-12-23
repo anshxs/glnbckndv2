@@ -95,12 +95,15 @@ export async function GET(req: NextRequest, context: RouteContext) {
           .select('*')
           .eq('tournament_id', id)
           .eq('captain_id', user.id)
+          .order('created_at', { ascending: false })
+          .limit(1)
           .maybeSingle(),
         supabaseAdmin
           .from('tournament_entry_members')
           .select('entry_id, role, tournament_entries!inner(*)')
           .eq('user_id', user.id)
           .eq('tournament_entries.tournament_id', id)
+          .limit(1)
           .maybeSingle(),
       ]);
 

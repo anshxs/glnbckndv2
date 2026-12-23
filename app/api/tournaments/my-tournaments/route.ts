@@ -114,7 +114,7 @@ export async function GET(req: NextRequest) {
           t.status !== 'completed' &&
           new Date(t.tournament_datetime).toISOString() < now
       );
-    } else if (filter === 'completed') {
+    } else if (filter === 'completed' || filter === 'past') {
       filtered = filtered.filter(
         (t: any) =>
           t.results_submitted === true ||

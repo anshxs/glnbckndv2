@@ -406,9 +406,17 @@ export async function POST(req: NextRequest, context: RouteContext) {
       }));
 
     if (membersToInsert.length > 0) {
-      await supabaseAdmin
+      const { error: membersInsertError } = await supabaseAdmin
         .from('tournament_entry_members')
-        .insert(membersToInsert);
+        .upsert(membersToInsert, { onConflict: 'entry_id,user_id' });
+      if (membersInsertError) {
+        console.error('[Registration Entry Members Error]:', membersInsertError);
+        return jsonError(
+          'Failed to save tournament team roster.',
+          500,
+          membersInsertError.message
+        );
+      }
     }
 
     if (requiresTeamApproval) {
