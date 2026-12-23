@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthenticatedUser } from '@/lib/auth';
-import { uploadToImageKit } from '@/lib/imagekit';
+import { uploadToSupabaseStorage } from '@/lib/storage';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -157,7 +157,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: rateError }, { status: 429 });
     }
 
-    console.info('ImageKit upload start', {
+    console.info('Supabase Storage upload start', {
       userId: user.id,
       folder,
       fileName: file.name,
@@ -165,14 +165,13 @@ export async function POST(request: NextRequest) {
       fileType: file.type,
     });
 
-    const result = await uploadToImageKit({
+    const result = await uploadToSupabaseStorage({
       file,
       folder,
       prefix: 'glenn',
-      tags: ['glenn-app', folder],
     });
 
-    console.info('ImageKit upload success', {
+    console.info('Supabase Storage upload success', {
       userId: user.id,
       folder,
       filePath: result.filePath,
@@ -186,7 +185,7 @@ export async function POST(request: NextRequest) {
       url: result.url,
       fileId: result.fileId,
       filePath: result.filePath,
-      provider: 'imagekit',
+      provider: 'supabase',
     });
   } catch (error) {
     console.error('API v2 ImageKit upload error:', error);
