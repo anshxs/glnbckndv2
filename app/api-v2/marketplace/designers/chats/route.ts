@@ -80,6 +80,18 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    // Mark incoming messages as read when opening a chat (safe if read_at migration not yet run).
+    try {
+      await supabaseAdmin
+        .from('designer_chat_messages')
+        .update({ read_at: new Date().toISOString() })
+        .eq('chat_id', chatId)
+        .neq('sender_id', auth.user.id)
+        .is('read_at', null);
+    } catch {
+      // Ignore if read_at column is not migrated yet.
+    }
+
     const safeMessages = ((messages ?? []) as Array<Record<string, unknown>>).map(
       (m) => sanitizeMessageForViewer(m, auth.user.id),
     );
@@ -139,13 +151,41 @@ export async function GET(request: NextRequest) {
     clientMap.set(String(u.id), u);
   }
 
-  const hydrated = chatRows.map((c) => ({
-    ...c,
-    designer: designerMap.get(String(c.designer_id ?? '')) ?? null,
-    client: clientMap.get(String(c.client_user_id ?? '')) ?? null,
-  }));
+  // Compute unseen counts per chat (gracefully returns 0 if read_at column not yet migrated).
+  const unreadCounts = new Map<string, number>();
+  const chatIds = chatRows.map((c) => String(c.id ?? '')).filter(Boolean);
+  if (chatIds.length > 0) {
+    try {
+      const { data: unreadRows, error: unreadErr } = await supabaseAdmin
+        .from('designer_chat_messages')
+        .select('chat_id')
+        .in('chat_id', chatIds)
+        .neq('sender_id', auth.user.id)
+        .is('read_at', null);
+      if (!unreadErr && unreadRows) {
+        for (const row of unreadRows) {
+          const cid = String(row.chat_id ?? '');
+          if (cid) unreadCounts.set(cid, (unreadCounts.get(cid) ?? 0) + 1);
+        }
+      }
+    } catch {
+      // Ignore if read_at column is not migrated yet.
+    }
+  }
 
-  return NextResponse.json({ ok: true, data: hydrated });
+  let totalUnread = 0;
+  const hydrated = chatRows.map((c) => {
+    const unread = unreadCounts.get(String(c.id ?? '')) ?? 0;
+    totalUnread += unread;
+    return {
+      ...c,
+      unread_count: unread,
+      designer: designerMap.get(String(c.designer_id ?? '')) ?? null,
+      client: clientMap.get(String(c.client_user_id ?? '')) ?? null,
+    };
+  });
+
+  return NextResponse.json({ ok: true, data: hydrated, totalUnread });
 }
 
 export async function POST(request: NextRequest) {
@@ -346,9 +386,48 @@ export async function PATCH(request: NextRequest) {
   const auth = await requireApiV2Auth(request);
   if (auth.response) return auth.response;
 
-  const body = await readJsonBody<{ action?: string; messageId?: string }>(
-    request,
-  );
+  const body = await readJsonBody<{
+    action?: string;
+    messageId?: string;
+    chatId?: string;
+  }>(request);
+
+  if (body.action === 'mark_read') {
+    const chatId = body.chatId?.trim();
+    if (!chatId) {
+      return NextResponse.json(
+        { error: 'chatId is required.' },
+        { status: 400 },
+      );
+    }
+
+    const { data: chat } = await supabaseAdmin
+      .from('designer_chats')
+      .select('designer_user_id, client_user_id')
+      .eq('id', chatId)
+      .maybeSingle();
+
+    if (
+      !chat ||
+      (chat.designer_user_id !== auth.user.id &&
+        chat.client_user_id !== auth.user.id)
+    ) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    try {
+      await supabaseAdmin
+        .from('designer_chat_messages')
+        .update({ read_at: new Date().toISOString() })
+        .eq('chat_id', chatId)
+        .neq('sender_id', auth.user.id)
+        .is('read_at', null);
+    } catch {
+      // Ignore if read_at column is not migrated yet.
+    }
+
+    return NextResponse.json({ ok: true });
+  }
 
   if (body.action === 'mark_viewed') {
     const messageId = body.messageId?.trim();

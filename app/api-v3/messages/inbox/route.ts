@@ -118,7 +118,7 @@ export async function GET(request: NextRequest) {
       ),
     );
 
-    const [gamesRes, onlineRes] = await Promise.all([
+    const [gamesRes, onlineRes, designerChatsRes] = await Promise.all([
       selectedIds.length > 0
         ? supabaseAdmin
             .from('games')
@@ -136,7 +136,32 @@ export async function GET(request: NextRequest) {
             .in('id', followedIds)
             .limit(50)
         : Promise.resolve({ data: [] as Array<Record<string, unknown>>, error: null }),
+      supabaseAdmin
+        .from('designer_chats')
+        .select('id')
+        .or(`client_user_id.eq.${userId},designer_user_id.eq.${userId}`)
+        .limit(50),
     ]);
+
+    let designerUnreadCount = 0;
+    const designerChatIds = !designerChatsRes.error
+      ? (designerChatsRes.data ?? []).map((r) => String(r.id ?? '')).filter(Boolean)
+      : [];
+    if (designerChatIds.length > 0) {
+      try {
+        const { count, error: dcErr } = await supabaseAdmin
+          .from('designer_chat_messages')
+          .select('id', { count: 'exact', head: true })
+          .in('chat_id', designerChatIds)
+          .neq('sender_id', userId)
+          .is('read_at', null);
+        if (!dcErr && typeof count === 'number') {
+          designerUnreadCount = count;
+        }
+      } catch {
+        // Ignore if read_at column is not migrated yet.
+      }
+    }
 
     const onlineUsers: Record<string, unknown>[] = [];
     if (profileRes.data) {
@@ -162,6 +187,7 @@ export async function GET(request: NextRequest) {
           rolesMap,
           sidebarCounts,
           dmUnreadCount: dmUnreadRes.error ? 0 : (dmUnreadRes.count ?? 0),
+          designerUnreadCount,
           games: gamesRes.error ? [] : (gamesRes.data ?? []),
           onlineUsers,
         },

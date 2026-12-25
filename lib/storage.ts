@@ -10,7 +10,7 @@ async function ensurePublicBucket(bucket: string): Promise<void> {
     if (!existing) {
       const { error: createErr } = await supabaseAdmin.storage.createBucket(bucket, {
         public: true,
-        fileSizeLimit: 10 * 1024 * 1024,
+        fileSizeLimit: 20 * 1024 * 1024,
       });
       if (createErr && !/already exists/i.test(createErr.message)) {
         throw createErr;

@@ -137,9 +137,17 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (file.size > 8 * 1024 * 1024) {
+    const isFullQualityDesignerFolder =
+      folder === 'designer_products' ||
+      folder === 'designer_chat' ||
+      folder === 'designer_proofs';
+    const maxBytes = isFullQualityDesignerFolder
+      ? 15 * 1024 * 1024
+      : 8 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      const mb = Math.round(maxBytes / (1024 * 1024));
       return NextResponse.json(
-        { error: 'Image must be 8 MB or smaller.' },
+        { error: `Image must be ${mb} MB or smaller.` },
         { status: 400 },
       );
     }

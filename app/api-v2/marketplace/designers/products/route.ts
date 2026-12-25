@@ -101,7 +101,7 @@ export async function POST(request: NextRequest) {
     ? body.images
         .map((u) => String(u ?? '').trim())
         .filter(Boolean)
-        .slice(0, 12)
+        .slice(0, 20)
     : [];
 
   const { data, error } = await supabaseAdmin
@@ -187,7 +187,7 @@ export async function PATCH(request: NextRequest) {
     updates.images = body.images
       .map((u) => String(u ?? '').trim())
       .filter(Boolean)
-      .slice(0, 12);
+      .slice(0, 20);
   }
 
   const { data, error } = await supabaseAdmin
