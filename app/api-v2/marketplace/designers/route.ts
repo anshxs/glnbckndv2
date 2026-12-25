@@ -30,5 +30,40 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  return NextResponse.json({ ok: true, data: data ?? [] });
+  const designers = (data ?? []) as Array<Record<string, unknown>>;
+  const designerIds = designers
+    .map((d) => String(d.id ?? '').trim())
+    .filter(Boolean);
+
+  const productsByDesigner = new Map<string, Array<Record<string, unknown>>>();
+  if (designerIds.length > 0) {
+    try {
+      const { data: productRows, error: prodErr } = await supabaseAdmin
+        .from('designer_products')
+        .select('*')
+        .in('designer_id', designerIds)
+        .eq('is_active', true)
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: false });
+
+      if (!prodErr && productRows) {
+        for (const row of productRows as Array<Record<string, unknown>>) {
+          const did = String(row.designer_id ?? '');
+          if (!did) continue;
+          const list = productsByDesigner.get(did) ?? [];
+          list.push(row);
+          productsByDesigner.set(did, list);
+        }
+      }
+    } catch {
+      // Table may not be migrated yet; keep legacy response intact.
+    }
+  }
+
+  const enriched = designers.map((d) => ({
+    ...d,
+    products: productsByDesigner.get(String(d.id ?? '')) ?? [],
+  }));
+
+  return NextResponse.json({ ok: true, data: enriched });
 }
