@@ -21,6 +21,11 @@ export async function GET(request: NextRequest) {
   const limit = Number.isFinite(rawLimit)
     ? Math.min(Math.max(Math.trunc(rawLimit), 1), 100)
     : 50;
+  const rawOffset = Number(searchParams.get('offset') ?? '0');
+  const offset = Number.isFinite(rawOffset)
+    ? Math.max(Math.trunc(rawOffset), 0)
+    : 0;
+  const before = searchParams.get('before')?.trim();
   const transactionType = searchParams.get('transactionType')?.trim();
 
   let query = supabaseAdmin
@@ -32,9 +37,14 @@ export async function GET(request: NextRequest) {
     query = query.eq('transaction_type', transactionType);
   }
 
-  const { data, error } = await query
-    .order('created_at', { ascending: false })
-    .limit(limit);
+  if (before) {
+    query = query.lt('created_at', before);
+  }
+
+  const ordered = query.order('created_at', { ascending: false });
+  const { data, error } = before
+    ? await ordered.limit(limit)
+    : await ordered.range(offset, offset + limit - 1);
 
   if (error) {
     console.error('[api-v2/wallet/transactions] GET failed:', error);
@@ -44,5 +54,9 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  return NextResponse.json({ ok: true, data: data ?? [] });
+  return NextResponse.json({
+    ok: true,
+    data: data ?? [],
+    hasMore: (data?.length ?? 0) >= limit,
+  });
 }

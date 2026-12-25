@@ -39,11 +39,21 @@ export async function GET(request: NextRequest) {
   }
 
   if (type === 'followers') {
+    const rawLimit = Number(searchParams.get('limit') ?? '100');
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(Math.max(Math.trunc(rawLimit), 1), 200)
+      : 100;
+    const rawOffset = Number(searchParams.get('offset') ?? '0');
+    const offset = Number.isFinite(rawOffset)
+      ? Math.max(Math.trunc(rawOffset), 0)
+      : 0;
+
     const { data, error } = await supabaseAdmin
       .from('followers')
       .select('id, follower_id, created_at')
       .eq('following_id', targetUserId)
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .range(offset, offset + limit - 1);
 
     if (error) {
       return NextResponse.json(
@@ -52,15 +62,29 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    return NextResponse.json({ ok: true, data: data ?? [] });
+    return NextResponse.json({
+      ok: true,
+      data: data ?? [],
+      hasMore: (data?.length ?? 0) >= limit,
+    });
   }
 
   if (type === 'following') {
+    const rawLimit = Number(searchParams.get('limit') ?? '100');
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(Math.max(Math.trunc(rawLimit), 1), 200)
+      : 100;
+    const rawOffset = Number(searchParams.get('offset') ?? '0');
+    const offset = Number.isFinite(rawOffset)
+      ? Math.max(Math.trunc(rawOffset), 0)
+      : 0;
+
     const { data, error } = await supabaseAdmin
       .from('followers')
       .select('id, following_id, created_at')
       .eq('follower_id', targetUserId)
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .range(offset, offset + limit - 1);
 
     if (error) {
       return NextResponse.json(
@@ -69,7 +93,11 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    return NextResponse.json({ ok: true, data: data ?? [] });
+    return NextResponse.json({
+      ok: true,
+      data: data ?? [],
+      hasMore: (data?.length ?? 0) >= limit,
+    });
   }
 
   const [followersRes, followingRes] = await Promise.all([

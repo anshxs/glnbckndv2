@@ -41,6 +41,10 @@ export async function GET(request: NextRequest) {
   const limit = Number.isFinite(rawLimit)
     ? Math.min(Math.max(Math.trunc(rawLimit), 1), 50)
     : 20;
+  const rawOffset = Number(searchParams.get('offset') ?? '0');
+  const offset = Number.isFinite(rawOffset)
+    ? Math.max(Math.trunc(rawOffset), 0)
+    : 0;
 
   let scopedIds: string[] | null = null;
 
@@ -134,7 +138,7 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const { data, error } = await query.limit(limit);
+  const { data, error } = await query.range(offset, offset + limit - 1);
   if (error) {
     console.error('[api-v2/users/search] GET failed:', error);
     return NextResponse.json(
@@ -163,5 +167,9 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  return NextResponse.json({ ok: true, data: results });
+  return NextResponse.json({
+    ok: true,
+    data: results,
+    hasMore: results.length >= limit,
+  });
 }
