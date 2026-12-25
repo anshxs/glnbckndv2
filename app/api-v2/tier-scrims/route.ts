@@ -777,7 +777,7 @@ export async function POST(request: NextRequest) {
 
       const { data: scrim } = await supabaseAdmin
         .from('tier_scrims')
-        .select('id, host_user_id')
+        .select('id, host_user_id, status, finalized_at')
         .eq('id', scrimId)
         .maybeSingle();
       if (!scrim) {
@@ -791,6 +791,16 @@ export async function POST(request: NextRequest) {
       if (!regInfo.registered && !isHost && !admin) {
         return NextResponse.json(
           { error: 'Not authorized to send messages in this scrim chat.' },
+          { status: 403 },
+        );
+      }
+      const isFinished =
+        scrim.finalized_at != null ||
+        scrim.status === 'completed' ||
+        scrim.status === 'cancelled';
+      if (isFinished && !isHost && !admin) {
+        return NextResponse.json(
+          { error: 'Chat is closed after the scrim lobby finishes.' },
           { status: 403 },
         );
       }
@@ -849,11 +859,17 @@ export async function POST(request: NextRequest) {
 
       const { data: scrim } = await supabaseAdmin
         .from('tier_scrims')
-        .select('id, title, host_user_id, finalized_at')
+        .select('id, title, host_user_id, finalized_at, status')
         .eq('id', scrimId)
         .maybeSingle();
       if (!scrim) {
         return NextResponse.json({ error: 'Scrim not found' }, { status: 404 });
+      }
+      if (scrim.finalized_at != null || scrim.status === 'completed') {
+        return NextResponse.json(
+          { error: 'Cannot report results after the scrim is finalized.' },
+          { status: 400 },
+        );
       }
       const regInfo = await isUserRegisteredForScrim(scrimId, userId);
       if (!regInfo.registered) {
