@@ -482,12 +482,14 @@ export async function POST(request: NextRequest) {
       });
 
       // Notify promoted teams' roster members immediately via FCM
+      const promotedMemberIds = new Set<string>();
       for (const pt of promotedTeams) {
         try {
           const snap = Array.isArray(pt.roster_snapshot) ? pt.roster_snapshot : [];
           const memberIds = snap
             .map((m) => String((m as Record<string, unknown>).user_id ?? ''))
             .filter(Boolean);
+          for (const mid of memberIds) promotedMemberIds.add(mid);
           if (memberIds.length > 0) {
             const tAfter = Number(pt.tier_after ?? 10);
             const tBefore = Number(pt.tier_before ?? 10);
@@ -508,6 +510,26 @@ export async function POST(request: NextRequest) {
         } catch {
           // Non-fatal
         }
+      }
+
+      // Notify all other registered participants that final results are live
+      try {
+        const allMemberIds = await getRegisteredMemberUserIds(scrimId);
+        const remainingIds = allMemberIds.filter((id) => !promotedMemberIds.has(id));
+        if (remainingIds.length > 0) {
+          await sendFcmToUsers(supabaseAdmin, remainingIds, {
+            title: `Final Results · ${String(scrim.title ?? 'Tier Scrim')}`,
+            body: 'Final standings are published! Tap to check your team rank and streak.',
+            data: {
+              screen: 'tier_scrim_detail',
+              notification_type: 'tier_scrim_finalized',
+              scrim_id: scrimId,
+            },
+            priority: 'high',
+          });
+        }
+      } catch {
+        // Non-fatal
       }
 
       return NextResponse.json({ ok: true, data: rpcResult });
