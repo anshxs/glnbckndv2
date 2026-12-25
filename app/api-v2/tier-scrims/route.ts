@@ -527,31 +527,26 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const [scrimRes, teamRes, membersRes, tierRes, regRowsRes] =
-        await Promise.all([
-          supabaseAdmin
-            .from('tier_scrims')
-            .select('*')
-            .eq('id', scrimId)
-            .maybeSingle(),
-          supabaseAdmin
-            .from('finder_teams')
-            .select('*')
-            .eq('id', teamId)
-            .maybeSingle(),
-          supabaseAdmin
-            .from('finder_team_members')
-            .select('user_id, role')
-            .eq('team_id', teamId),
-          supabaseAdmin
-            .from('tier_scrim_registrations')
-            .select('id, team_id, status')
-            .eq('scrim_id', scrimId),
-          supabaseAdmin
-            .from('user_game_profiles')
-            .select('game_id')
-            .eq('user_id', userId),
-        ]);
+      const [scrimRes, teamRes, membersRes, regRowsRes] = await Promise.all([
+        supabaseAdmin
+          .from('tier_scrims')
+          .select('*')
+          .eq('id', scrimId)
+          .maybeSingle(),
+        supabaseAdmin
+          .from('finder_teams')
+          .select('*')
+          .eq('id', teamId)
+          .maybeSingle(),
+        supabaseAdmin
+          .from('finder_team_members')
+          .select('user_id, role')
+          .eq('team_id', teamId),
+        supabaseAdmin
+          .from('tier_scrim_registrations')
+          .select('id, team_id, status')
+          .eq('scrim_id', scrimId),
+      ]);
 
       const scrim = scrimRes.data as Record<string, unknown> | null;
       if (!scrim) {
@@ -597,7 +592,7 @@ export async function POST(request: NextRequest) {
       }
 
       // Existing registration & slot checks
-      const allRegs = (tierRes.data ?? []) as Array<Record<string, unknown>>;
+      const allRegs = (regRowsRes.data ?? []) as Array<Record<string, unknown>>;
       const activeRegs = allRegs.filter((r) => r.status === 'registered');
       const existingForTeam = allRegs.find((r) => String(r.team_id) === teamId);
       if (existingForTeam && existingForTeam.status === 'registered') {
@@ -656,9 +651,6 @@ export async function POST(request: NextRequest) {
         ffname: p.ffname ?? null,
         role: String(p.id) === String(team.leader_id) ? 'leader' : 'member',
       }));
-
-      // Suppress unused warning on regRowsRes while keeping parallel lookup pattern clean
-      void regRowsRes;
 
       const payload = {
         scrim_id: scrimId,

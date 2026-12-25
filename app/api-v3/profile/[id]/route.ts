@@ -6,6 +6,7 @@ import {
   requireApiV2Auth,
 } from '@/lib/api-v2-guards';
 import { supabaseAdmin } from '@/lib/supabase';
+import { fetchTeamTiersMap } from '@/lib/tier-scrims';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -216,7 +217,7 @@ export async function GET(
     let teams: Record<string, unknown>[] = [];
     if (teamIdSet.size > 0) {
       const teamIds = Array.from(teamIdSet);
-      const [teamRowsRes, teamMemberRowsRes] = await Promise.all([
+      const [teamRowsRes, teamMemberRowsRes, tiersMap] = await Promise.all([
         supabaseAdmin
           .from('finder_teams')
           .select('*')
@@ -227,6 +228,7 @@ export async function GET(
           .select('*')
           .in('team_id', teamIds)
           .order('joined_at', { ascending: true }),
+        fetchTeamTiersMap(teamIds),
       ]);
 
       const teamRows = (teamRowsRes.data ?? []) as Record<string, unknown>[];
@@ -291,6 +293,7 @@ export async function GET(
             tMembers.some((m) => m.user_id === currentUserId),
           leader: memberProfiles[leaderId] ?? null,
           members: tMembers,
+          tiers: tiersMap.get(tid) ?? [],
         };
       });
     }
