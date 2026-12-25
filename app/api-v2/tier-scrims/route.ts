@@ -558,9 +558,18 @@ export async function POST(request: NextRequest) {
           { status: 400 },
         );
       }
+      const matchStartMs = scrim.scheduled_at
+        ? Date.parse(String(scrim.scheduled_at))
+        : NaN;
+      if (Number.isFinite(matchStartMs) && Date.now() >= matchStartMs) {
+        return NextResponse.json(
+          { error: 'Matches have already started. Registration is closed.' },
+          { status: 400 },
+        );
+      }
       if (
         scrim.registration_closes_at &&
-        Date.parse(String(scrim.registration_closes_at)) < Date.now()
+        Date.parse(String(scrim.registration_closes_at)) <= Date.now()
       ) {
         return NextResponse.json(
           { error: 'Registration deadline has passed.' },
@@ -704,7 +713,7 @@ export async function POST(request: NextRequest) {
       const [{ data: scrim }, { data: team }] = await Promise.all([
         supabaseAdmin
           .from('tier_scrims')
-          .select('status')
+          .select('status, scheduled_at, registration_closes_at')
           .eq('id', scrimId)
           .maybeSingle(),
         supabaseAdmin
@@ -725,6 +734,24 @@ export async function POST(request: NextRequest) {
       if (scrim.status !== 'upcoming') {
         return NextResponse.json(
           { error: 'Cannot withdraw after scrim has started.' },
+          { status: 400 },
+        );
+      }
+      const withdrawStartMs = scrim.scheduled_at
+        ? Date.parse(String(scrim.scheduled_at))
+        : NaN;
+      if (Number.isFinite(withdrawStartMs) && Date.now() >= withdrawStartMs) {
+        return NextResponse.json(
+          { error: 'Cannot withdraw after matches have started.' },
+          { status: 400 },
+        );
+      }
+      if (
+        scrim.registration_closes_at &&
+        Date.parse(String(scrim.registration_closes_at)) <= Date.now()
+      ) {
+        return NextResponse.json(
+          { error: 'Withdrawal deadline has passed.' },
           { status: 400 },
         );
       }
