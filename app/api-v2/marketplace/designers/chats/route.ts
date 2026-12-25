@@ -5,6 +5,7 @@ import {
   readJsonBody,
   requireApiV2Auth,
 } from '@/lib/api-v2-guards';
+import { sendFcmToUsers } from '@/lib/fcm';
 import { supabaseAdmin } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
@@ -372,6 +373,85 @@ export async function POST(request: NextRequest) {
         last_message_at: new Date().toISOString(),
       })
       .eq('id', chatId);
+
+    // Send FCM push notification to the recipient (non-blocking / non-fatal).
+    const recipientUserId = isDesignerSender
+      ? String(chat.client_user_id)
+      : String(chat.designer_user_id);
+    if (recipientUserId && recipientUserId !== auth.user.id) {
+      try {
+        const [{ data: designerRow }, { data: clientRow }] = await Promise.all([
+          supabaseAdmin
+            .from('designers')
+            .select('designer_name, avatar_url, is_verified')
+            .eq('id', String(chat.designer_id))
+            .maybeSingle(),
+          supabaseAdmin
+            .from('sensitive_userdata')
+            .select('name, username, avatarurl')
+            .eq('id', String(chat.client_user_id))
+            .maybeSingle(),
+        ]);
+
+        const designerName = String(designerRow?.designer_name ?? 'GFX Artist');
+        const designerAvatarUrl = designerRow?.avatar_url
+          ? String(designerRow.avatar_url)
+          : '';
+        const designerVerified = designerRow?.is_verified === true;
+        const clientName = String(
+          (clientRow?.name && String(clientRow.name).trim()) ||
+            clientRow?.username ||
+            'Client',
+        );
+        const clientAvatarUrl = clientRow?.avatarurl
+          ? String(clientRow.avatarurl)
+          : '';
+
+        const senderDisplayName = isDesignerSender ? designerName : clientName;
+        const senderAvatarUrl = isDesignerSender
+          ? designerAvatarUrl
+          : clientAvatarUrl;
+        const amountRaw = (metadata as Record<string, unknown>)?.amount_inr;
+        const notifBody =
+          messageType === 'qr_payment'
+            ? amountRaw != null && String(amountRaw).trim().length > 0
+              ? `Sent a UPI payment QR · ₹${amountRaw}`
+              : 'Sent a UPI payment QR'
+            : messageType === 'protected_design'
+              ? isViewOnce
+                ? 'Sent a view-once protected design'
+                : 'Sent a protected design proof'
+              : messageType === 'audio'
+                ? 'Voice message'
+                : messageType === 'image'
+                  ? 'Sent a photo'
+                  : (text ?? 'New message').slice(0, 140);
+
+        await sendFcmToUsers(supabaseAdmin, [recipientUserId], {
+          title: senderDisplayName,
+          body: notifBody,
+          data: {
+            screen: 'designer_chat',
+            notification_type: 'designer_chat_message',
+            chat_id: chatId,
+            designer_id: String(chat.designer_id),
+            designer_user_id: String(chat.designer_user_id),
+            client_user_id: String(chat.client_user_id),
+            designer_name: designerName,
+            designer_avatar_url: designerAvatarUrl,
+            designer_verified: designerVerified ? 'true' : 'false',
+            client_name: clientName,
+            client_avatar_url: clientAvatarUrl,
+            sender_id: auth.user.id,
+            sender_name: senderDisplayName,
+            sender_avatarurl: senderAvatarUrl,
+          },
+          priority: 'high',
+        });
+      } catch (notifErr) {
+        console.warn('[designer_chats] FCM push failed:', notifErr);
+      }
+    }
 
     return NextResponse.json({ ok: true, data: inserted });
   }
