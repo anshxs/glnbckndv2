@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import {
-  blockApiV2IfMaintenance,
+  guardApiV2Request,
   readJsonBody,
-  requireApiV2Auth,
 } from '@/lib/api-v2-guards';
 import { sendFcmToUsers } from '@/lib/fcm';
 import { supabaseAdmin } from '@/lib/supabase';
@@ -36,10 +35,7 @@ async function isUserRegisteredForScrim(
 }
 
 export async function GET(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
+  const auth = await guardApiV2Request(request);
   if (auth.response) return auth.response;
   const userId = auth.user.id;
 
@@ -531,14 +527,12 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
+  const [auth, body] = await Promise.all([
+    guardApiV2Request(request),
+    readJsonBody<Record<string, unknown>>(request),
+  ]);
   if (auth.response) return auth.response;
   const userId = auth.user.id;
-
-  const body = await readJsonBody<Record<string, unknown>>(request);
   const action = String(body.action ?? '').trim();
 
   try {

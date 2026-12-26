@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import {
-  blockApiV2IfMaintenance,
+  guardApiV2Request,
   readJsonBody,
-  requireApiV2Auth,
 } from '@/lib/api-v2-guards';
 import {
   createUserSupabaseClient,
@@ -32,10 +31,7 @@ async function getBlockedIdsForUser(userId: string): Promise<Set<string>> {
 }
 
 export async function GET(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
+  const auth = await guardApiV2Request(request);
   if (auth.response) return auth.response;
 
   const userId = auth.user.id;
@@ -106,7 +102,8 @@ export async function GET(request: NextRequest) {
       .or(
         `and(sender_id.eq.${userId},receiver_id.eq.${otherUserId}),and(sender_id.eq.${otherUserId},receiver_id.eq.${userId})`,
       )
-      .order('created_at', { ascending: true });
+      .order('created_at', { ascending: false })
+      .limit(150);
 
     if (error) {
       return NextResponse.json(
@@ -115,12 +112,14 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const filtered = (data ?? []).filter((m) => {
-      if (m.sender_id === userId && m.deleted_for_sender === true) return false;
-      if (m.receiver_id === userId && m.deleted_for_receiver === true)
-        return false;
-      return true;
-    });
+    const filtered = (data ?? [])
+      .reverse()
+      .filter((m) => {
+        if (m.sender_id === userId && m.deleted_for_sender === true) return false;
+        if (m.receiver_id === userId && m.deleted_for_receiver === true)
+          return false;
+        return true;
+      });
 
     return NextResponse.json({ ok: true, data: filtered });
   }
@@ -245,21 +244,20 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
-  if (auth.response) return auth.response;
-
-  const userId = auth.user.id;
-  const body = await readJsonBody<{
+  const [auth, body] = await Promise.all([
+    guardApiV2Request(request),
+    readJsonBody<{
     receiverId?: string;
     text?: string | null;
     mediaUrls?: string[] | null;
     giphyUrls?: string[] | null;
     memeSound?: string | null;
     replyToMessageId?: string | null;
-  }>(request);
+  }>(request),
+  ]);
+  if (auth.response) return auth.response;
+
+  const userId = auth.user.id;
 
   const receiverId = body.receiverId?.trim();
   if (!receiverId) {
@@ -331,19 +329,18 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
-  if (auth.response) return auth.response;
-
-  const userId = auth.user.id;
-  const body = await readJsonBody<{
+  const [auth, body] = await Promise.all([
+    guardApiV2Request(request),
+    readJsonBody<{
     action?: string;
     messageId?: string;
     otherUserId?: string;
     forSender?: boolean;
-  }>(request);
+  }>(request),
+  ]);
+  if (auth.response) return auth.response;
+
+  const userId = auth.user.id;
 
   const nowIso = new Date().toISOString();
 
@@ -435,10 +432,7 @@ export async function PATCH(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
+  const auth = await guardApiV2Request(request);
   if (auth.response) return auth.response;
 
   const { searchParams } = new URL(request.url);

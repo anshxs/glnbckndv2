@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import {
-  blockApiV2IfMaintenance,
+  guardApiV2Request,
   readJsonBody,
-  requireApiV2Auth,
 } from '@/lib/api-v2-guards';
 import { supabaseAdmin } from '@/lib/supabase';
 
@@ -11,10 +10,7 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function GET(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
+  const auth = await guardApiV2Request(request);
   if (auth.response) return auth.response;
 
   const userId = auth.user.id;
@@ -328,14 +324,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
-  if (auth.response) return auth.response;
-
-  const userId = auth.user.id;
-  const body = await readJsonBody<{
+  const [auth, body] = await Promise.all([
+    guardApiV2Request(request),
+    readJsonBody<{
     text?: string;
     imageUrls?: string[];
     organizationId?: string | null;
@@ -348,7 +339,11 @@ export async function POST(request: NextRequest) {
       allow_multiple?: boolean;
       expires_at?: string | null;
     } | null;
-  }>(request);
+  }>(request),
+  ]);
+  if (auth.response) return auth.response;
+
+  const userId = auth.user.id;
 
   const urls = Array.isArray(body.imageUrls)
     ? body.imageUrls.map((u) => String(u).trim()).filter(Boolean)
@@ -460,16 +455,14 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
-  if (auth.response) return auth.response;
-
-  const body = await readJsonBody<{
+  const [auth, body] = await Promise.all([
+    guardApiV2Request(request),
+    readJsonBody<{
     action?: string;
     messageId?: string;
-  }>(request);
+  }>(request),
+  ]);
+  if (auth.response) return auth.response;
 
   const messageId = body.messageId?.trim();
   if (!messageId) {
@@ -512,10 +505,7 @@ export async function PATCH(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
+  const auth = await guardApiV2Request(request);
   if (auth.response) return auth.response;
 
   const { searchParams } = new URL(request.url);

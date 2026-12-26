@@ -1,9 +1,8 @@
 import { after, NextRequest, NextResponse } from 'next/server';
 
 import {
-  blockApiV2IfMaintenance,
+  guardApiV2Request,
   readJsonBody,
-  requireApiV2Auth,
 } from '@/lib/api-v2-guards';
 import { sendFcmToUsers } from '@/lib/fcm';
 import {
@@ -16,10 +15,7 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function GET(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
+  const auth = await guardApiV2Request(request);
   if (auth.response) return auth.response;
 
   const token = extractBearerToken(request);
@@ -232,19 +228,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
-  if (auth.response) return auth.response;
-
-  const token = extractBearerToken(request);
-  if (!token) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-  const userClient = createUserSupabaseClient(token);
-
-  const body = await readJsonBody<{
+  const [auth, body] = await Promise.all([
+    guardApiV2Request(request),
+    readJsonBody<{
     action?: string;
     inviteId?: string;
     accept?: boolean;
@@ -254,7 +240,15 @@ export async function POST(request: NextRequest) {
     emoji?: string;
     remove?: boolean;
     text?: string;
-  }>(request);
+  }>(request),
+  ]);
+  if (auth.response) return auth.response;
+
+  const token = extractBearerToken(request);
+  if (!token) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  const userClient = createUserSupabaseClient(token);
 
   if (body.action === 'join_by_code' && body.code) {
     try {

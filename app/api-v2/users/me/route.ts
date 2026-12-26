@@ -1,19 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-import {
-  blockApiV2IfMaintenance,
-  requireApiV2Auth,
-} from '@/lib/api-v2-guards';
+import { guardApiV2Request } from '@/lib/api-v2-guards';
 import { supabaseAdmin } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function GET(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
+  const auth = await guardApiV2Request(request);
   if (auth.response) return auth.response;
 
   const { data, error } = await supabaseAdmin
