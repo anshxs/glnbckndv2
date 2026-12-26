@@ -255,6 +255,7 @@ export async function GET(request: NextRequest) {
           username: String(p?.username ?? ''),
           avatarurl: p?.avatarurl ? String(p.avatarurl) : null,
           is_bluetick: p?.is_bluetick === true,
+          is_redtick: p?.is_redtick === true,
         };
       });
       return NextResponse.json({ ok: true, data: result });
@@ -275,7 +276,7 @@ export async function GET(request: NextRequest) {
 
       const { data: users } = await supabaseAdmin
         .from('sensitive_userdata')
-        .select('id, name, username, avatarurl, is_bluetick')
+        .select('id, name, username, avatarurl, is_bluetick, is_redtick')
         .or(`username.ilike.%${q}%,name.ilike.%${q}%`)
         .neq('id', userId)
         .limit(15);
