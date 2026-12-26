@@ -777,7 +777,7 @@ export async function POST(request: NextRequest) {
 
       const { data: scrim } = await supabaseAdmin
         .from('tier_scrims')
-        .select('id, host_user_id, status, finalized_at')
+        .select('id, title, host_user_id, status, finalized_at')
         .eq('id', scrimId)
         .maybeSingle();
       if (!scrim) {
@@ -837,6 +837,63 @@ export async function POST(request: NextRequest) {
           { error: 'Failed to send message', message: msgErr.message },
           { status: 500 },
         );
+      }
+
+      // Send FCM push notifications to registered participants for host announcements / room shares
+      if (
+        (isHost || admin) &&
+        (finalType === 'announcement' ||
+          finalType === 'room_credentials' ||
+          finalType === 'match_result')
+      ) {
+        try {
+          const { data: regs } = await supabaseAdmin
+            .from('tier_scrim_registrations')
+            .select('roster_snapshot')
+            .eq('scrim_id', scrimId)
+            .eq('status', 'registered');
+
+          const recipientIds = new Set<string>();
+          for (const r of (regs ?? []) as Array<Record<string, unknown>>) {
+            const snap = Array.isArray(r.roster_snapshot)
+              ? r.roster_snapshot
+              : [];
+            for (const m of snap) {
+              if (m && typeof m === 'object') {
+                const uid = String((m as Record<string, unknown>).user_id ?? '');
+                if (uid && uid !== userId) recipientIds.add(uid);
+              }
+            }
+          }
+
+          if (recipientIds.size > 0) {
+            const notifTitle =
+              finalType === 'room_credentials'
+                ? `Room Ready · ${String(scrim.title ?? 'Tier Scrim')}`
+                : finalType === 'match_result'
+                  ? `Match Result · ${String(scrim.title ?? 'Tier Scrim')}`
+                  : `Announcement · ${String(scrim.title ?? 'Tier Scrim')}`;
+            const notifType =
+              finalType === 'room_credentials'
+                ? 'tier_scrim_room'
+                : finalType === 'match_result'
+                  ? 'tier_scrim_finalized'
+                  : 'tier_scrim_announcement';
+
+            await sendFcmToUsers(supabaseAdmin, Array.from(recipientIds), {
+              title: notifTitle,
+              body: text.length > 140 ? `${text.slice(0, 137)}...` : text,
+              data: {
+                screen: 'tier_scrim_detail',
+                notification_type: notifType,
+                scrim_id: scrimId,
+              },
+              priority: 'high',
+            });
+          }
+        } catch {
+          // Non-fatal
+        }
       }
 
       return NextResponse.json({ ok: true, data: inserted });
