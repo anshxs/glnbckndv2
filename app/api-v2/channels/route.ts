@@ -54,7 +54,7 @@ function formatChannel(
     description: c.description ? String(c.description) : null,
     avatar_url: c.avatar_url ? String(c.avatar_url) : null,
     invite_code: String(c.invite_code ?? ''),
-    invite_link: `https://glenn.esports/channel/${String(c.invite_code ?? '')}`,
+    invite_link: `https://www.glennesports.app/channel/${String(c.invite_code ?? '')}`,
     is_verified: c.is_verified === true,
     is_public: c.is_public !== false,
     follower_count: Number(c.follower_count ?? 0),
