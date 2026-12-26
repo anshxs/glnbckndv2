@@ -17,13 +17,21 @@ export async function GET() {
       async () => {
         const { data: row, error } = await supabaseAdmin
           .from('app_config')
-          .select(
-            'maintenance_mode, maintenance_message, minimum_version, download_url',
-          )
+          .select('*')
           .eq('id', 1)
           .single();
-        if (error) throw error;
-        return row;
+        if (error || !row) throw error || new Error('Missing app_config row');
+        const r = row as Record<string, unknown>;
+        return {
+          maintenance_mode: r.maintenance_mode === true,
+          maintenance_message: r.maintenance_message ?? null,
+          minimum_version: r.minimum_version ?? '1.0.0',
+          download_url: r.download_url ?? null,
+          feature_flags:
+            r.feature_flags && typeof r.feature_flags === 'object'
+              ? r.feature_flags
+              : {},
+        };
       },
     );
 
