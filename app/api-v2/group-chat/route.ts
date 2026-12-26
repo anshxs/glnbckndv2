@@ -5,6 +5,7 @@ import {
   readJsonBody,
   requireApiV2Auth,
 } from '@/lib/api-v2-guards';
+import { sendFcmToUsers } from '@/lib/fcm';
 import {
   createUserSupabaseClient,
   extractBearerToken,
@@ -351,6 +352,91 @@ export async function POST(request: NextRequest) {
       );
     }
     return NextResponse.json({ ok: true });
+  }
+
+  if (body.action === 'notify_mentions' && body.groupId && body.text) {
+    const groupId = String(body.groupId).trim();
+    const rawText = String(body.text).trim();
+    const mentionRegex = /(?:^|[\s(\[])@([a-zA-Z0-9._]{2,32})/g;
+    const handles = new Set<string>();
+    let match: RegExpExecArray | null;
+    while ((match = mentionRegex.exec(rawText)) !== null) {
+      const h = (match[1] || '').trim().toLowerCase();
+      if (h && h !== 'me') handles.add(h);
+    }
+    if (handles.size === 0) {
+      return NextResponse.json({ ok: true, notified: 0 });
+    }
+
+    // Verify caller belongs to this group and fetch group name + sender name
+    const [groupRes, membersRes, senderRes] = await Promise.all([
+      supabaseAdmin
+        .from('chat_groups')
+        .select('id, name, owner_id')
+        .eq('id', groupId)
+        .maybeSingle(),
+      supabaseAdmin
+        .from('chat_group_members')
+        .select('user_id')
+        .eq('group_id', groupId),
+      supabaseAdmin
+        .from('sensitive_userdata')
+        .select('id, name, username')
+        .eq('id', auth.user.id)
+        .maybeSingle(),
+    ]);
+
+    const group = groupRes.data;
+    if (!group) {
+      return NextResponse.json({ error: 'Group not found' }, { status: 404 });
+    }
+
+    const memberIdSet = new Set<string>();
+    if (group.owner_id) memberIdSet.add(String(group.owner_id));
+    for (const m of membersRes.data ?? []) {
+      if (m.user_id) memberIdSet.add(String(m.user_id));
+    }
+    if (!memberIdSet.has(auth.user.id)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    // Resolve tagged usernames ONLY among actual members of this group (excluding sender)
+    const { data: matchedUsers } = await supabaseAdmin
+      .from('sensitive_userdata')
+      .select('id, username')
+      .in('id', Array.from(memberIdSet));
+
+    const targetIds: string[] = [];
+    for (const u of matchedUsers ?? []) {
+      const uid = String(u.id ?? '');
+      const uname = String(u.username ?? '').trim().toLowerCase();
+      if (uid && uid !== auth.user.id && uname && handles.has(uname)) {
+        targetIds.push(uid);
+      }
+    }
+
+    if (targetIds.length > 0) {
+      const senderName =
+        senderRes.data?.name || senderRes.data?.username || 'Someone';
+      const snippet =
+        rawText.length > 140 ? `${rawText.slice(0, 137)}...` : rawText;
+      try {
+        await sendFcmToUsers(supabaseAdmin, targetIds, {
+          title: `${senderName} tagged you in ${group.name || 'a group'}`,
+          body: snippet,
+          data: {
+            screen: 'group_chat',
+            notification_type: 'group_message',
+            group_id: groupId,
+          },
+          priority: 'high',
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    return NextResponse.json({ ok: true, notified: targetIds.length });
   }
 
   if (body.action === 'delete_group' && body.groupId) {
