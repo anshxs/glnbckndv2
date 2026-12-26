@@ -59,7 +59,7 @@ export async function GET(request: NextRequest) {
         .select('id, type')
         .eq('user_id', userId)
         .eq('is_read', false),
-      serverCache.getOrSet('home:announcements_v1', 60_000, async () => {
+      serverCache.getOrSetStale('home:announcements_v1', 60_000, 10 * 60_000, async () => {
         const [annRes, imgAnnRes] = await Promise.all([
           supabaseAdmin
             .from('announcements')

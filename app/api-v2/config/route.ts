@@ -11,9 +11,10 @@ const CONFIG_CACHE_TTL_MS = 60_000;
 
 export async function GET() {
   try {
-    const data = await serverCache.getOrSet(
+    const data = await serverCache.getOrSetStale(
       CONFIG_CACHE_KEY,
       CONFIG_CACHE_TTL_MS,
+      10 * 60_000,
       async () => {
         const { data: row, error } = await supabaseAdmin
           .from('app_config')

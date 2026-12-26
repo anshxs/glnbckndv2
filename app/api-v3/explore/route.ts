@@ -60,7 +60,7 @@ export async function GET(request: NextRequest) {
         .select('*')
         .order('created_at', { ascending: false })
         .range(offset, offset + limit - 1),
-      serverCache.getOrSet('explore:shared_v1', 60_000, async () => {
+      serverCache.getOrSetStale('explore:shared_v1', 60_000, 10 * 60_000, async () => {
         const [
           freeFireGameRes,
           streamsRes,

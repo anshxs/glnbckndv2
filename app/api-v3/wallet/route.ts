@@ -53,7 +53,7 @@ export async function GET(request: NextRequest) {
         .from('user_owned_cosmetics')
         .select('cosmetic_id')
         .eq('user_id', userId),
-      serverCache.getOrSet('wallet:shared_catalog_v1', 60_000, async () => {
+      serverCache.getOrSetStale('wallet:shared_catalog_v1', 60_000, 10 * 60_000, async () => {
         const [productsRes, giftCardsRes, catalogRes] = await Promise.all([
           supabaseAdmin
             .from('products')

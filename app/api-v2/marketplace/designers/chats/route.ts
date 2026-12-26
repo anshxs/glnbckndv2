@@ -1,9 +1,8 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { after, NextRequest, NextResponse } from 'next/server';
 
 import {
-  blockApiV2IfMaintenance,
+  guardApiV2Request,
   readJsonBody,
-  requireApiV2Auth,
 } from '@/lib/api-v2-guards';
 import { sendFcmToUsers } from '@/lib/fcm';
 import { supabaseAdmin } from '@/lib/supabase';
@@ -41,10 +40,7 @@ function sanitizeMessageForViewer(
 }
 
 export async function GET(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
+  const auth = await guardApiV2Request(request);
   if (auth.response) return auth.response;
 
   const { searchParams } = new URL(request.url);
@@ -190,13 +186,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
-  if (auth.response) return auth.response;
-
-  const body = await readJsonBody<{
+  const [auth, body] = await Promise.all([
+    guardApiV2Request(request),
+    readJsonBody<{
     action?: string;
     designerId?: string;
     productId?: string;
@@ -206,7 +198,9 @@ export async function POST(request: NextRequest) {
     mediaUrls?: string[];
     metadata?: Record<string, unknown>;
     isViewOnce?: boolean;
-  }>(request);
+  }>(request),
+  ]);
+  if (auth.response) return auth.response;
 
   if (body.action === 'start_chat') {
     const designerId = body.designerId?.trim();
@@ -374,11 +368,12 @@ export async function POST(request: NextRequest) {
       })
       .eq('id', chatId);
 
-    // Send FCM push notification to the recipient (non-blocking / non-fatal).
+    // Send FCM push notification after responding so message send returns immediately.
     const recipientUserId = isDesignerSender
       ? String(chat.client_user_id)
       : String(chat.designer_user_id);
     if (recipientUserId && recipientUserId !== auth.user.id) {
+      after(async () => {
       try {
         const [{ data: designerRow }, { data: clientRow }] = await Promise.all([
           supabaseAdmin
@@ -451,6 +446,7 @@ export async function POST(request: NextRequest) {
       } catch (notifErr) {
         console.warn('[designer_chats] FCM push failed:', notifErr);
       }
+      });
     }
 
     return NextResponse.json({ ok: true, data: inserted });
@@ -460,17 +456,15 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
-  if (auth.response) return auth.response;
-
-  const body = await readJsonBody<{
+  const [auth, body] = await Promise.all([
+    guardApiV2Request(request),
+    readJsonBody<{
     action?: string;
     messageId?: string;
     chatId?: string;
-  }>(request);
+  }>(request),
+  ]);
+  if (auth.response) return auth.response;
 
   if (body.action === 'mark_read') {
     const chatId = body.chatId?.trim();

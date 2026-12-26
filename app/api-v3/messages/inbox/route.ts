@@ -1,9 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-import {
-  blockApiV2IfMaintenance,
-  requireApiV2Auth,
-} from '@/lib/api-v2-guards';
+import { guardApiV2Request } from '@/lib/api-v2-guards';
 import {
   createUserSupabaseClient,
   extractBearerToken,
@@ -40,18 +37,15 @@ async function getBlockedIdsForUser(userId: string): Promise<Set<string>> {
  * /api-v2 stays completely untouched so old apps never break.
  */
 export async function GET(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
-  if (auth.response) return auth.response;
+  const guard = await guardApiV2Request(request);
+  if (guard.response) return guard.response;
 
   const token = extractBearerToken(request);
   if (!token) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const userId = auth.user.id;
+  const userId = guard.user.id;
   const userClient = createUserSupabaseClient(token);
 
   try {

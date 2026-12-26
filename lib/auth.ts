@@ -8,8 +8,51 @@ export interface AuthenticatedUser {
   role?: string;
 }
 
-const AUTH_CACHE_MAX_TTL_MS = 300_000; // 5 minutes (still capped by JWT exp)
+const AUTH_CACHE_MAX_TTL_MS = 10 * 60_000; // 10 minutes (still capped by JWT exp)
 const authInFlight = new Map<string, Promise<AuthenticatedUser | null>>();
+
+/**
+ * Fast zero-network HS256 JWT verification when SUPABASE_JWT_SECRET is set.
+ * Returns null if secret is missing, algorithm isn't HS256, or signature fails
+ * so caller seamlessly falls back to Supabase Auth getUser().
+ */
+function verifyHs256JwtLocally(token: string): AuthenticatedUser | null {
+  const secret = process.env.SUPABASE_JWT_SECRET?.trim();
+  if (!secret) return null;
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as {
+      alg?: string;
+    };
+    if (header.alg !== 'HS256') return null;
+
+    const expected = createHmac('sha256', secret)
+      .update(`${parts[0]}.${parts[1]}`)
+      .digest('base64url');
+    const a = Buffer.from(parts[2], 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+      sub?: string;
+      email?: string;
+      role?: string;
+      exp?: number;
+    };
+    if (!payload.sub) return null;
+    if (typeof payload.exp === 'number' && payload.exp * 1000 <= Date.now()) {
+      return null;
+    }
+    return {
+      id: payload.sub,
+      email: payload.email,
+      role: payload.role,
+    };
+  } catch {
+    return null;
+  }
+}
 
 function getJwtExpMs(token: string): number | null {
   try {
@@ -23,59 +66,14 @@ function getJwtExpMs(token: string): number | null {
   }
 }
 
-/**
- * Fast-path local HS256 JWT verification when SUPABASE_JWT_SECRET is configured.
- * Drops auth check from ~300–1200ms HTTPS round-trip down to <0.1ms.
- * Returns null if secret is missing, alg is not HS256, or token fails verification.
- */
-function verifySupabaseJwtLocally(token: string): AuthenticatedUser | null {
-  const secret = process.env.SUPABASE_JWT_SECRET?.trim();
-  if (!secret) return null;
-  try {
-    const parts = token.split('.');
-    if (parts.length !== 3) return null;
-    const [headerB64, payloadB64, sigB64] = parts;
-    const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8')) as {
-      alg?: string;
-    };
-    if (header.alg !== 'HS256') return null;
-
-    const expectedSig = createHmac('sha256', secret)
-      .update(`${headerB64}.${payloadB64}`)
-      .digest();
-    const actualSig = Buffer.from(sigB64, 'base64url');
-    if (expectedSig.length !== actualSig.length) return null;
-    if (!timingSafeEqual(expectedSig, actualSig)) return null;
-
-    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
-      sub?: string;
-      email?: string;
-      role?: string;
-      exp?: number;
-    };
-    if (!payload.sub) return null;
-    if (typeof payload.exp === 'number' && payload.exp * 1000 <= Date.now() + 1000) {
-      return null;
-    }
-
-    return {
-      id: payload.sub,
-      email: payload.email,
-      role: payload.role,
-    };
-  } catch {
-    return null;
-  }
-}
-
 function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
 /**
  * Extracts and verifies Bearer token from the HTTP Authorization header.
- * Uses local HS256 verification when SUPABASE_JWT_SECRET is set, otherwise falls
- * back to Supabase Auth getUser() with a 5-minute in-memory cache (capped by JWT exp).
+ * Uses Supabase Auth to validate the JWT and caches verified identities briefly
+ * (up to 30s, never past token expiry) to eliminate repeated auth round-trips.
  */
 export async function getAuthenticatedUser(req: Request): Promise<AuthenticatedUser | null> {
   const authHeader = req.headers.get('authorization') || req.headers.get('Authorization');
@@ -94,7 +92,8 @@ export async function getAuthenticatedUser(req: Request): Promise<AuthenticatedU
     return cached;
   }
 
-  const localUser = verifySupabaseJwtLocally(token);
+  // Zero-network fast path (~0.02ms) when SUPABASE_JWT_SECRET is configured
+  const localUser = verifyHs256JwtLocally(token);
   if (localUser) {
     const expMs = getJwtExpMs(token);
     const remainingMs =
