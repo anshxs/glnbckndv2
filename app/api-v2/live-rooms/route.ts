@@ -274,6 +274,51 @@ export async function GET(request: NextRequest) {
       });
 
       const token = await at.toJwt();
+
+      // Notify all other room members that this user joined (non-blocking, 60s reconnect throttle)
+      const notifyKey = `live_room_join_push:${roomId}:${userId}`;
+      if (!serverCache.get<boolean>(notifyKey)) {
+        serverCache.set(notifyKey, true, 60_000);
+        after(async () => {
+          try {
+            const [{ data: roomRow }, { data: memberRows }] = await Promise.all([
+              supabaseAdmin
+                .from('live_rooms')
+                .select('name, avatar_url')
+                .eq('id', roomId)
+                .maybeSingle(),
+              supabaseAdmin
+                .from('live_room_members')
+                .select('user_id')
+                .eq('room_id', roomId)
+                .neq('user_id', userId),
+            ]);
+
+            const recipientIds = (memberRows ?? [])
+              .map((m) => String((m as { user_id?: string }).user_id ?? ''))
+              .filter(Boolean);
+            if (recipientIds.length === 0) return;
+
+            const roomTitle = String(roomRow?.name ?? 'Live Room');
+            await sendFcmToUsers(supabaseAdmin, recipientIds, {
+              title: roomTitle,
+              body: `${displayName} joined the voice call`,
+              androidChannelId: 'chat_messages_v3',
+              priority: 'high',
+              imageUrl: roomRow?.avatar_url ? String(roomRow.avatar_url) : undefined,
+              data: {
+                type: 'live_room_joined',
+                room_id: roomId,
+                joiner_id: userId,
+                joiner_name: displayName,
+              },
+            });
+          } catch (pushErr) {
+            console.error('[api-v2/live-rooms] join push error:', pushErr);
+          }
+        });
+      }
+
       return NextResponse.json({
         ok: true,
         data: {
