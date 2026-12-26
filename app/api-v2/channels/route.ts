@@ -673,10 +673,12 @@ export async function POST(request: NextRequest) {
           await sendFcmToUsers(supabaseAdmin, recipientIds, {
             title: String(ch?.name ?? 'Channel Update'),
             body: preview,
+            imageUrl: imageUrl || undefined,
             data: {
               screen: 'channel_detail',
               notification_type: 'channel_message',
               channel_id: channelId,
+              ...(imageUrl ? { image_url: imageUrl, big_picture: imageUrl } : {}),
             },
             priority: 'high',
           });
