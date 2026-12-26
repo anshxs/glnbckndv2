@@ -35,10 +35,11 @@ export async function GET(request: NextRequest) {
   ]);
 
   if (scrimsRes.error) {
-    console.error('[api-v2/tournaments/overview] scrims GET failed:', scrimsRes.error);
-    return NextResponse.json(
-      { error: 'Failed to load scrims', message: scrimsRes.error.message },
-      { status: 500 },
+    // Gracefully return empty scrims so older app versions keep showing tournaments
+    // even when the legacy `scrims` table has been removed from Supabase.
+    console.warn(
+      '[api-v2/tournaments/overview] scrims unavailable, returning []:',
+      scrimsRes.error.message,
     );
   }
 
@@ -48,7 +49,7 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({
     ok: true,
     data: {
-      scrims: scrimsRes.data ?? [],
+      scrims: scrimsRes.error ? [] : (scrimsRes.data ?? []),
       primaryGameSlug: primaryGame?.slug ?? null,
     },
   });
