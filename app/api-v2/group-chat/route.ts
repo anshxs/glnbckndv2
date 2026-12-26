@@ -253,6 +253,7 @@ export async function POST(request: NextRequest) {
     messageId?: string;
     emoji?: string;
     remove?: boolean;
+    text?: string;
   }>(request);
 
   if (body.action === 'join_by_code' && body.code) {
