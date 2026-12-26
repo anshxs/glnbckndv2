@@ -431,6 +431,24 @@ export async function POST(request: NextRequest) {
 
     // ── Finalize session atomically & trigger automatic tier promotions ──
     if (action === 'finalize_scrim') {
+      // Ensure every scheduled match in the session has results published before finalizing
+      const requiredMatches = Math.max(1, Number(scrim.match_count ?? 1));
+      const { data: postedRows } = await supabaseAdmin
+        .from('tier_scrim_match_results')
+        .select('match_number')
+        .eq('scrim_id', scrimId);
+      const publishedMatches = new Set(
+        (postedRows ?? []).map((r) => Number(r.match_number)),
+      );
+      if (publishedMatches.size < requiredMatches) {
+        return NextResponse.json(
+          {
+            error: `Publish results for all ${requiredMatches} matches before finalizing (${publishedMatches.size}/${requiredMatches} done).`,
+          },
+          { status: 400 },
+        );
+      }
+
       const { data: rpcResult, error: rpcErr } = await supabaseAdmin.rpc(
         'finalize_tier_scrim',
         {
