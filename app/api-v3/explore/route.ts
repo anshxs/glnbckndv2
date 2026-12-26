@@ -1,9 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-import {
-  blockApiV2IfMaintenance,
-  requireApiV2Auth,
-} from '@/lib/api-v2-guards';
+import { guardApiV2Request } from '@/lib/api-v2-guards';
+import { serverCache } from '@/lib/server-cache';
 import { supabaseAdmin } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
@@ -33,13 +31,10 @@ function extractYouTubeVideoId(url: string): string | null {
  * /api-v2 stays completely untouched so old apps never break.
  */
 export async function GET(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
+  const guard = await guardApiV2Request(request);
+  if (guard.response) return guard.response;
 
-  const auth = await requireApiV2Auth(request);
-  if (auth.response) return auth.response;
-
-  const userId = auth.user.id;
+  const userId = guard.user.id;
   const { searchParams } = new URL(request.url);
   const rawOffset = Number(searchParams.get('offset') ?? '0');
   const rawLimit = Number(searchParams.get('limit') ?? '18');
@@ -52,16 +47,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const nowMs = Date.now();
-    const [
-      userRes,
-      freeFireGameRes,
-      postsRes,
-      streamsRes,
-      editorsRes,
-      designersRes,
-      orgsRes,
-      leaderboardRes,
-    ] = await Promise.all([
+    const [userRes, postsRes, sharedExplore] = await Promise.all([
       supabaseAdmin
         .from('sensitive_userdata')
         .select(
@@ -70,46 +56,74 @@ export async function GET(request: NextRequest) {
         .eq('id', userId)
         .maybeSingle(),
       supabaseAdmin
-        .from('games')
-        .select('id')
-        .eq('slug', 'free-fire')
-        .maybeSingle(),
-      supabaseAdmin
         .from('community_messages')
         .select('*')
         .order('created_at', { ascending: false })
         .range(offset, offset + limit - 1),
-      supabaseAdmin
-        .from('live_streams')
-        .select('id, stream_url, display, display_order, created_at')
-        .eq('display', true)
-        .order('display_order', { ascending: true })
-        .order('created_at', { ascending: false }),
-      supabaseAdmin
-        .from('editors')
-        .select('*')
-        .eq('is_active', true)
-        .order('is_verified', { ascending: false })
-        .order('created_at', { ascending: false }),
-      supabaseAdmin
-        .from('designers')
-        .select('*')
-        .eq('is_active', true)
-        .order('is_verified', { ascending: false })
-        .order('created_at', { ascending: false }),
-      supabaseAdmin
-        .from('organizations')
-        .select(ORG_COLUMNS)
-        .order('is_verified', { ascending: false })
-        .order('created_at', { ascending: false })
-        .limit(5),
-      supabaseAdmin
-        .from('sensitive_userdata')
-        .select(LEADERBOARD_COLS)
-        .neq('username', 'glenn')
-        .order('rank', { ascending: true, nullsFirst: false })
-        .limit(10),
+      serverCache.getOrSet('explore:shared_v1', 60_000, async () => {
+        const [
+          freeFireGameRes,
+          streamsRes,
+          editorsRes,
+          designersRes,
+          orgsRes,
+          leaderboardRes,
+        ] = await Promise.all([
+          supabaseAdmin
+            .from('games')
+            .select('id')
+            .eq('slug', 'free-fire')
+            .maybeSingle(),
+          supabaseAdmin
+            .from('live_streams')
+            .select('id, stream_url, display, display_order, created_at')
+            .eq('display', true)
+            .order('display_order', { ascending: true })
+            .order('created_at', { ascending: false }),
+          supabaseAdmin
+            .from('editors')
+            .select('*')
+            .eq('is_active', true)
+            .order('is_verified', { ascending: false })
+            .order('created_at', { ascending: false }),
+          supabaseAdmin
+            .from('designers')
+            .select('*')
+            .eq('is_active', true)
+            .order('is_verified', { ascending: false })
+            .order('created_at', { ascending: false }),
+          supabaseAdmin
+            .from('organizations')
+            .select(ORG_COLUMNS)
+            .order('is_verified', { ascending: false })
+            .order('created_at', { ascending: false })
+            .limit(5),
+          supabaseAdmin
+            .from('sensitive_userdata')
+            .select(LEADERBOARD_COLS)
+            .neq('username', 'glenn')
+            .order('rank', { ascending: true, nullsFirst: false })
+            .limit(10),
+        ]);
+        return {
+          freeFireGameRes,
+          streamsRes,
+          editorsRes,
+          designersRes,
+          orgsRes,
+          leaderboardRes,
+        };
+      }),
     ]);
+
+    const {
+      freeFireGameRes,
+      streamsRes,
+      editorsRes,
+      designersRes,
+      orgsRes,
+      leaderboardRes,
+    } = sharedExplore;
 
     // Hydrate posts with author profiles & liked status
     const rawPosts = (postsRes.error ? [] : (postsRes.data ?? [])) as Record<

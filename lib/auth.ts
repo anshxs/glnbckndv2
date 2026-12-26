@@ -8,7 +8,8 @@ export interface AuthenticatedUser {
   role?: string;
 }
 
-const AUTH_CACHE_MAX_TTL_MS = 30_000; // 30 seconds
+const AUTH_CACHE_MAX_TTL_MS = 120_000; // 2 minutes (still capped by JWT exp)
+const authInFlight = new Map<string, Promise<AuthenticatedUser | null>>();
 
 function getJwtExpMs(token: string): number | null {
   try {
@@ -48,34 +49,47 @@ export async function getAuthenticatedUser(req: Request): Promise<AuthenticatedU
     return cached;
   }
 
-  try {
-    const {
-      data: { user },
-      error,
-    } = await supabaseAdmin.auth.getUser(token);
-
-    if (error || !user) {
-      return null;
-    }
-
-    const authUser: AuthenticatedUser = {
-      id: user.id,
-      email: user.email,
-      role: user.role,
-    };
-
-    const expMs = getJwtExpMs(token);
-    const remainingMs = expMs !== null ? expMs - Date.now() - 1000 : AUTH_CACHE_MAX_TTL_MS;
-    const ttlMs = Math.min(AUTH_CACHE_MAX_TTL_MS, remainingMs);
-    if (ttlMs > 0) {
-      serverCache.set(cacheKey, authUser, ttlMs);
-    }
-
-    return authUser;
-  } catch (err) {
-    console.error('[Auth Error] Error verifying Supabase token:', err);
-    return null;
+  const inflight = authInFlight.get(cacheKey);
+  if (inflight) {
+    return inflight;
   }
+
+  const verifyPromise = (async (): Promise<AuthenticatedUser | null> => {
+    try {
+      const {
+        data: { user },
+        error,
+      } = await supabaseAdmin.auth.getUser(token);
+
+      if (error || !user) {
+        return null;
+      }
+
+      const authUser: AuthenticatedUser = {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+      };
+
+      const expMs = getJwtExpMs(token);
+      const remainingMs =
+        expMs !== null ? expMs - Date.now() - 1000 : AUTH_CACHE_MAX_TTL_MS;
+      const ttlMs = Math.min(AUTH_CACHE_MAX_TTL_MS, remainingMs);
+      if (ttlMs > 0) {
+        serverCache.set(cacheKey, authUser, ttlMs);
+      }
+
+      return authUser;
+    } catch (err) {
+      console.error('[Auth Error] Error verifying Supabase token:', err);
+      return null;
+    } finally {
+      authInFlight.delete(cacheKey);
+    }
+  })();
+
+  authInFlight.set(cacheKey, verifyPromise);
+  return verifyPromise;
 }
 
 /**

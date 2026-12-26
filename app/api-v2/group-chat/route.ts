@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { after, NextRequest, NextResponse } from 'next/server';
 
 import {
   blockApiV2IfMaintenance,
@@ -420,20 +420,23 @@ export async function POST(request: NextRequest) {
         senderRes.data?.name || senderRes.data?.username || 'Someone';
       const snippet =
         rawText.length > 140 ? `${rawText.slice(0, 137)}...` : rawText;
-      try {
-        await sendFcmToUsers(supabaseAdmin, targetIds, {
-          title: `${senderName} tagged you in ${group.name || 'a group'}`,
-          body: snippet,
-          data: {
-            screen: 'group_chat',
-            notification_type: 'group_message',
-            group_id: groupId,
-          },
-          priority: 'high',
-        });
-      } catch {
-        // Non-fatal
-      }
+      const groupName = group.name || 'a group';
+      after(async () => {
+        try {
+          await sendFcmToUsers(supabaseAdmin, targetIds, {
+            title: `${senderName} tagged you in ${groupName}`,
+            body: snippet,
+            data: {
+              screen: 'group_chat',
+              notification_type: 'group_message',
+              group_id: groupId,
+            },
+            priority: 'high',
+          });
+        } catch {
+          // Non-fatal
+        }
+      });
     }
 
     return NextResponse.json({ ok: true, notified: targetIds.length });

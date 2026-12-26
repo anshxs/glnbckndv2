@@ -5,7 +5,16 @@ import { supabaseAdmin } from '@/lib/supabase';
 import { serverCache } from '@/lib/server-cache';
 
 const MAINTENANCE_CACHE_KEY = 'app_config:maintenance';
-const MAINTENANCE_CACHE_TTL_MS = 15_000; // 15 seconds
+const MAINTENANCE_CACHE_TTL_MS = 60_000; // 60 seconds
+const MAINTENANCE_STALE_TTL_MS = 5 * 60_000; // serve stale for up to 5m while revalidating
+
+type MaintenanceState = {
+  maintenance_mode: boolean;
+  maintenance_message: string | null;
+};
+
+let maintenanceInFlight: Promise<MaintenanceState | null> | null = null;
+let lastKnownMaintenance: { state: MaintenanceState; fetchedAt: number } | null = null;
 
 type AuthGuardResult =
   | { user: AuthenticatedUser; response?: never }
@@ -30,21 +39,66 @@ export async function requireApiV2Auth(
   return { user };
 }
 
+/**
+ * Runs maintenance + auth checks concurrently to remove 1 serial round-trip
+ * on cold Fluid Compute instances.
+ */
+export async function guardApiV2Request(
+  request: NextRequest,
+): Promise<{ user: AuthenticatedUser; response?: never } | { user?: never; response: NextResponse }> {
+  const [maintenance, auth] = await Promise.all([
+    blockApiV2IfMaintenance(),
+    requireApiV2Auth(request),
+  ]);
+  if (maintenance) return { response: maintenance };
+  return auth;
+}
+
+async function refreshMaintenanceState(): Promise<MaintenanceState | null> {
+  if (maintenanceInFlight) return maintenanceInFlight;
+  maintenanceInFlight = (async () => {
+    try {
+      const { data, error } = await supabaseAdmin
+        .from('app_config')
+        .select('maintenance_mode, maintenance_message')
+        .eq('id', 1)
+        .maybeSingle();
+
+      if (error) {
+        console.error('API v2 maintenance check failed:', error);
+        return null;
+      }
+
+      const next: MaintenanceState = {
+        maintenance_mode: data?.maintenance_mode === true,
+        maintenance_message: data?.maintenance_message ?? null,
+      };
+      serverCache.set(MAINTENANCE_CACHE_KEY, next, MAINTENANCE_CACHE_TTL_MS);
+      lastKnownMaintenance = { state: next, fetchedAt: Date.now() };
+      return next;
+    } finally {
+      maintenanceInFlight = null;
+    }
+  })();
+  return maintenanceInFlight;
+}
+
 export async function blockApiV2IfMaintenance(): Promise<NextResponse | null> {
-  let maintenanceState = serverCache.get<{
-    maintenance_mode: boolean;
-    maintenance_message: string | null;
-  }>(MAINTENANCE_CACHE_KEY);
+  let maintenanceState = serverCache.get<MaintenanceState>(MAINTENANCE_CACHE_KEY);
 
   if (!maintenanceState) {
-    const { data, error } = await supabaseAdmin
-      .from('app_config')
-      .select('maintenance_mode, maintenance_message')
-      .eq('id', 1)
-      .maybeSingle();
+    // Serve stale state immediately and refresh in background (prevents stampedes)
+    if (
+      lastKnownMaintenance &&
+      Date.now() - lastKnownMaintenance.fetchedAt < MAINTENANCE_STALE_TTL_MS
+    ) {
+      maintenanceState = lastKnownMaintenance.state;
+      void refreshMaintenanceState();
+    } else {
+      maintenanceState = (await refreshMaintenanceState()) ?? undefined;
+    }
 
-    if (error) {
-      console.error('API v2 maintenance check failed:', error);
+    if (!maintenanceState) {
       return NextResponse.json(
         {
           error: 'Server configuration unavailable',
@@ -53,12 +107,6 @@ export async function blockApiV2IfMaintenance(): Promise<NextResponse | null> {
         { status: 503 },
       );
     }
-
-    maintenanceState = {
-      maintenance_mode: data?.maintenance_mode === true,
-      maintenance_message: data?.maintenance_message ?? null,
-    };
-    serverCache.set(MAINTENANCE_CACHE_KEY, maintenanceState, MAINTENANCE_CACHE_TTL_MS);
   }
 
   if (maintenanceState.maintenance_mode) {

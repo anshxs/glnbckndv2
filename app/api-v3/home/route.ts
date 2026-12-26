@@ -1,9 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-import {
-  blockApiV2IfMaintenance,
-  requireApiV2Auth,
-} from '@/lib/api-v2-guards';
+import { guardApiV2Request } from '@/lib/api-v2-guards';
+import { serverCache } from '@/lib/server-cache';
 import { supabaseAdmin } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
@@ -37,16 +35,13 @@ function isMessageNotificationType(type: string): boolean {
  * /api-v2 stays completely untouched so old apps never break.
  */
 export async function GET(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
+  const guard = await guardApiV2Request(request);
+  if (guard.response) return guard.response;
 
-  const auth = await requireApiV2Auth(request);
-  if (auth.response) return auth.response;
-
-  const userId = auth.user.id;
+  const userId = guard.user.id;
 
   try {
-    const [userRes, walletRes, unreadRes, annRes, imgAnnRes] = await Promise.all([
+    const [userRes, walletRes, unreadRes, sharedAnn] = await Promise.all([
       supabaseAdmin
         .from('sensitive_userdata')
         .select(
@@ -64,18 +59,26 @@ export async function GET(request: NextRequest) {
         .select('id, type')
         .eq('user_id', userId)
         .eq('is_read', false),
-      supabaseAdmin
-        .from('announcements')
-        .select('id, message, onclick, created_at')
-        .eq('display', true)
-        .order('created_at', { ascending: false })
-        .limit(10),
-      supabaseAdmin
-        .from('announcements_with_image')
-        .select('id, message, image_url, onclick, created_at')
-        .eq('display', true)
-        .order('created_at', { ascending: false })
-        .limit(10),
+      serverCache.getOrSet('home:announcements_v1', 60_000, async () => {
+        const [annRes, imgAnnRes] = await Promise.all([
+          supabaseAdmin
+            .from('announcements')
+            .select('id, message, onclick, created_at')
+            .eq('display', true)
+            .order('created_at', { ascending: false })
+            .limit(10),
+          supabaseAdmin
+            .from('announcements_with_image')
+            .select('id, message, image_url, onclick, created_at')
+            .eq('display', true)
+            .order('created_at', { ascending: false })
+            .limit(10),
+        ]);
+        return {
+          announcements: annRes.error ? [] : (annRes.data ?? []),
+          imageAnnouncements: imgAnnRes.error ? [] : (imgAnnRes.data ?? []),
+        };
+      }),
     ]);
 
     if (userRes.error) {
@@ -99,8 +102,8 @@ export async function GET(request: NextRequest) {
           userData: userRes.data ?? null,
           wallet: walletRes.error ? null : (walletRes.data ?? null),
           unreadCount,
-          announcements: annRes.error ? [] : (annRes.data ?? []),
-          imageAnnouncements: imgAnnRes.error ? [] : (imgAnnRes.data ?? []),
+          announcements: sharedAnn.announcements,
+          imageAnnouncements: sharedAnn.imageAnnouncements,
         },
       },
       {

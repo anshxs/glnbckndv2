@@ -1,12 +1,12 @@
 import crypto from 'crypto';
-import { NextRequest, NextResponse } from 'next/server';
+import { after, NextRequest, NextResponse } from 'next/server';
 
 import {
-  blockApiV2IfMaintenance,
+  guardApiV2Request,
   readJsonBody,
-  requireApiV2Auth,
 } from '@/lib/api-v2-guards';
 import { sendFcmToUsers } from '@/lib/fcm';
+import { serverCache } from '@/lib/server-cache';
 import { supabaseAdmin } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
@@ -122,12 +122,9 @@ async function hydrateMessages(
 }
 
 export async function GET(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
-  if (auth.response) return auth.response;
-  const userId = auth.user.id;
+  const guard = await guardApiV2Request(request);
+  if (guard.response) return guard.response;
+  const userId = guard.user.id;
 
   const { searchParams } = new URL(request.url);
   const mode = (searchParams.get('mode') || 'list').trim().toLowerCase();
@@ -330,7 +327,12 @@ export async function GET(request: NextRequest) {
             .in('id', followedIds)
             .order('last_message_at', { ascending: false, nullsFirst: false })
         : Promise.resolve({ data: [] as Array<Record<string, unknown>> }),
-      discoverQuery,
+      !q
+        ? serverCache.getOrSet('channels:discover_public_v1', 30_000, async () => {
+            const { data } = await discoverQuery;
+            return { data: (data ?? []) as Array<Record<string, unknown>> };
+          })
+        : discoverQuery,
     ]);
 
     // Compute unread counts per followed channel accurately
@@ -385,14 +387,12 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
-  if (auth.response) return auth.response;
-  const userId = auth.user.id;
-
-  const body = await readJsonBody<Record<string, unknown>>(request);
+  const [guard, body] = await Promise.all([
+    guardApiV2Request(request),
+    readJsonBody<Record<string, unknown>>(request),
+  ]);
+  if (guard.response) return guard.response;
+  const userId = guard.user.id;
   const action = String(body.action ?? '').trim();
 
   try {
@@ -658,35 +658,38 @@ export async function POST(request: NextRequest) {
       ]);
 
       // Notify ONLY followers who explicitly turned notifications ON (is_muted = false)
-      try {
-        const { data: notifyRows } = await supabaseAdmin
-          .from('channel_members')
-          .select('user_id')
-          .eq('channel_id', channelId)
-          .eq('is_muted', false)
-          .neq('user_id', userId);
+      // Dispatched in after() so HTTP response returns immediately.
+      after(async () => {
+        try {
+          const { data: notifyRows } = await supabaseAdmin
+            .from('channel_members')
+            .select('user_id')
+            .eq('channel_id', channelId)
+            .eq('is_muted', false)
+            .neq('user_id', userId);
 
-        const recipientIds = (notifyRows ?? [])
-          .map((r) => String(r.user_id))
-          .filter(Boolean);
+          const recipientIds = (notifyRows ?? [])
+            .map((r) => String(r.user_id))
+            .filter(Boolean);
 
-        if (recipientIds.length > 0) {
-          await sendFcmToUsers(supabaseAdmin, recipientIds, {
-            title: String(ch?.name ?? 'Channel Update'),
-            body: preview,
-            imageUrl: imageUrl || undefined,
-            data: {
-              screen: 'channel_detail',
-              notification_type: 'channel_message',
-              channel_id: channelId,
-              ...(imageUrl ? { image_url: imageUrl, big_picture: imageUrl } : {}),
-            },
-            priority: 'high',
-          });
+          if (recipientIds.length > 0) {
+            await sendFcmToUsers(supabaseAdmin, recipientIds, {
+              title: String(ch?.name ?? 'Channel Update'),
+              body: preview,
+              imageUrl: imageUrl || undefined,
+              data: {
+                screen: 'channel_detail',
+                notification_type: 'channel_message',
+                channel_id: channelId,
+                ...(imageUrl ? { image_url: imageUrl, big_picture: imageUrl } : {}),
+              },
+              priority: 'high',
+            });
+          }
+        } catch {
+          // Non-fatal
         }
-      } catch {
-        // Non-fatal
-      }
+      });
 
       return NextResponse.json({
         ok: true,

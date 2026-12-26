@@ -1,10 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import {
-  blockApiV2IfMaintenance,
-  requireApiV2Auth,
+  guardApiV2Request,
+  readJsonBody,
 } from '@/lib/api-v2-guards';
-import { readJsonBody } from '@/lib/api-v2-guards';
 import { supabaseAdmin } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
@@ -211,13 +210,13 @@ function sanitizeUpdate(input: UserDataUpdateBody) {
 
 export async function PATCH(request: NextRequest) {
   try {
-    const auth = await requireApiV2Auth(request);
-    if (auth.response) return auth.response;
-
-    const parsedData = await readJsonBody<UserDataUpdateBody>(request);
+    const [guard, parsedData] = await Promise.all([
+      guardApiV2Request(request),
+      readJsonBody<UserDataUpdateBody>(request),
+    ]);
+    if (guard.response) return guard.response;
+    const auth = { user: guard.user };
     const parsed = { data: parsedData };
-const maintenanceResponse = await blockApiV2IfMaintenance();
-    if (maintenanceResponse) return maintenanceResponse;
 
     const input = { ...(parsed.data ?? {}) };
     const gameProfiles = cleanGameProfiles(input.game_profiles);
@@ -242,7 +241,40 @@ const maintenanceResponse = await blockApiV2IfMaintenance();
     let data: Record<string, unknown> | null = null;
     let error: { message: string } | null = null;
 
-    if (Object.keys(update).length > 0) {
+    const updateKeys = Object.keys(update);
+    const isPresenceOnly =
+      gameProfiles == null &&
+      updateKeys.length > 0 &&
+      updateKeys.every(
+        (k) =>
+          k === 'isonline' ||
+          k === 'lastseen' ||
+          k === 'location_lat' ||
+          k === 'location_lng' ||
+          k === 'location_updated_at',
+      );
+
+    if (isPresenceOnly) {
+      update.updated_at = new Date().toISOString();
+      const { error: pErr } = await supabaseAdmin
+        .from('sensitive_userdata')
+        .update(update)
+        .eq('id', auth.user.id);
+      if (pErr) {
+        return NextResponse.json(
+          { error: 'Update failed', message: pErr.message },
+          { status: 500 },
+        );
+      }
+      return NextResponse.json({
+        apiVersion: 'v2',
+        authenticated: true,
+        ok: true,
+        userId: auth.user.id,
+      });
+    }
+
+    if (updateKeys.length > 0) {
       update.updated_at = new Date().toISOString();
       const result = await supabaseAdmin
         .from('sensitive_userdata')

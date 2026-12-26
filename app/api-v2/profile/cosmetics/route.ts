@@ -1,52 +1,76 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import {
-  blockApiV2IfMaintenance,
+  guardApiV2Request,
   readJsonBody,
-  requireApiV2Auth,
 } from '@/lib/api-v2-guards';
+import { serverCache } from '@/lib/server-cache';
 import { supabaseAdmin } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-export async function GET(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
+const COSMETICS_CATALOG_CACHE_KEY = 'profile_cosmetics:catalog_rows';
+const COSMETICS_CATALOG_TTL_MS = 5 * 60_000;
 
-  const auth = await requireApiV2Auth(request);
-  if (auth.response) return auth.response;
+type CatalogRow = {
+  id: string;
+  kind: string;
+  name: string;
+  overlay_url: string | null;
+  price_type: string | null;
+  price_amount: number | null;
+  play_product_id: string | null;
+  sort_order: number | null;
+};
 
-  const { searchParams } = new URL(request.url);
-  if (searchParams.get('catalog') === '1') {
-    const [catalogRes, ownedRes] = await Promise.all([
-      supabaseAdmin
+async function getCachedCatalogRows(): Promise<CatalogRow[]> {
+  return serverCache.getOrSet(
+    COSMETICS_CATALOG_CACHE_KEY,
+    COSMETICS_CATALOG_TTL_MS,
+    async () => {
+      const { data, error } = await supabaseAdmin
         .from('profile_cosmetics_catalog')
         .select(
           'id, kind, name, overlay_url, price_type, price_amount, play_product_id, sort_order',
         )
         .eq('is_active', true)
         .order('sort_order', { ascending: true })
-        .order('created_at', { ascending: true }),
-      supabaseAdmin
-        .from('user_owned_cosmetics')
-        .select('cosmetic_id')
-        .eq('user_id', auth.user.id),
-    ]);
+        .order('created_at', { ascending: true });
+      if (error) throw error;
+      return (data ?? []) as CatalogRow[];
+    },
+  );
+}
 
-    if (catalogRes.error) {
+export async function GET(request: NextRequest) {
+  const guard = await guardApiV2Request(request);
+  if (guard.response) return guard.response;
+  const auth = { user: guard.user };
+
+  const { searchParams } = new URL(request.url);
+  if (searchParams.get('catalog') === '1') {
+    let catalogRows: CatalogRow[];
+    try {
+      catalogRows = await getCachedCatalogRows();
+    } catch (e) {
       return NextResponse.json(
         {
           error: 'Failed to load cosmetics catalog',
-          message: catalogRes.error.message,
+          message: e instanceof Error ? e.message : 'Unknown error',
         },
         { status: 500 },
       );
     }
 
+    const ownedRes = await supabaseAdmin
+      .from('user_owned_cosmetics')
+      .select('cosmetic_id')
+      .eq('user_id', auth.user.id);
+
     const frames = [];
     const themes = [];
-    for (const row of catalogRes.data ?? []) {
+    for (const row of catalogRows) {
       const item = {
         id: String(row.id),
         name: String(row.name),
@@ -66,7 +90,14 @@ export async function GET(request: NextRequest) {
       .map((r) => String(r.cosmetic_id))
       .filter(Boolean);
 
-    return NextResponse.json({ ok: true, data: { frames, themes, ownedIds } });
+    return NextResponse.json(
+      { ok: true, data: { frames, themes, ownedIds } },
+      {
+        headers: {
+          'Cache-Control': 'private, max-age=60, stale-while-revalidate=300',
+        },
+      },
+    );
   }
 
   const userIdsParam = searchParams.get('userIds')?.trim();
@@ -108,24 +139,25 @@ export async function GET(request: NextRequest) {
     const paidIds = new Set<string>();
     const ownedPairs = new Set<string>();
     if (equippedIds.length > 0) {
-      const [catRes, ownedRes] = await Promise.all([
-        supabaseAdmin
-          .from('profile_cosmetics_catalog')
-          .select('id, price_type, price_amount')
-          .in('id', equippedIds),
-        supabaseAdmin
-          .from('user_owned_cosmetics')
-          .select('user_id, cosmetic_id')
-          .in('user_id', ids)
-          .in('cosmetic_id', equippedIds),
-      ]);
-      for (const c of catRes.data ?? []) {
-        if (c.price_type !== 'free' && Number(c.price_amount ?? 0) > 0) {
+      const catalogRows = await getCachedCatalogRows().catch(() => [] as CatalogRow[]);
+      for (const c of catalogRows) {
+        if (
+          equippedIds.includes(c.id) &&
+          c.price_type !== 'free' &&
+          Number(c.price_amount ?? 0) > 0
+        ) {
           paidIds.add(String(c.id));
         }
       }
-      for (const o of ownedRes.data ?? []) {
-        ownedPairs.add(`${o.user_id}:${o.cosmetic_id}`);
+      if (paidIds.size > 0) {
+        const ownedRes = await supabaseAdmin
+          .from('user_owned_cosmetics')
+          .select('user_id, cosmetic_id')
+          .in('user_id', ids)
+          .in('cosmetic_id', Array.from(paidIds));
+        for (const o of ownedRes.data ?? []) {
+          ownedPairs.add(`${o.user_id}:${o.cosmetic_id}`);
+        }
       }
     }
 
@@ -150,7 +182,14 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    return NextResponse.json({ ok: true, data: { byUserId } });
+    return NextResponse.json(
+      { ok: true, data: { byUserId } },
+      {
+        headers: {
+          'Cache-Control': 'private, max-age=30, stale-while-revalidate=60',
+        },
+      },
+    );
   }
 
   const targetUserId = userIdParam || auth.user.id;
@@ -219,11 +258,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const maintenance = await blockApiV2IfMaintenance();
-  if (maintenance) return maintenance;
-
-  const auth = await requireApiV2Auth(request);
-  if (auth.response) return auth.response;
+  const guard = await guardApiV2Request(request);
+  if (guard.response) return guard.response;
+  const auth = { user: guard.user };
 
   const body = await readJsonBody<{
     avatarFrameId?: string | null;
