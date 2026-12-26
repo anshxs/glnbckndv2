@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { AccessToken } from 'livekit-server-sdk';
+import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 import { after, NextRequest, NextResponse } from 'next/server';
 
 import { guardApiV2Request, readJsonBody } from '@/lib/api-v2-guards';
@@ -65,6 +65,7 @@ function formatRoom(
   myRole: Role | null,
   memberCount: number,
   membersPreview: Array<Record<string, unknown>> = [],
+  activeParticipants: Array<Record<string, unknown>> = [],
 ) {
   const inviteCode = String(r.invite_code ?? '');
   return {
@@ -77,9 +78,95 @@ function formatRoom(
     my_role: myRole,
     member_count: memberCount,
     members_preview: membersPreview,
+    active_participants: activeParticipants,
+    active_count: activeParticipants.length,
     created_at: String(r.created_at ?? ''),
     updated_at: String(r.updated_at ?? r.created_at ?? ''),
   };
+}
+
+function getRoomServiceClient(): RoomServiceClient | null {
+  const livekitUrl = process.env.LIVEKIT_URL || '';
+  const livekitApiKey = process.env.LIVEKIT_API_KEY || '';
+  const livekitApiSecret = process.env.LIVEKIT_API_SECRET || '';
+  if (!livekitUrl || !livekitApiKey || !livekitApiSecret) return null;
+  const httpUrl = livekitUrl
+    .replace(/^wss:\/\//, 'https://')
+    .replace(/^ws:\/\//, 'http://');
+  return new RoomServiceClient(httpUrl, livekitApiKey, livekitApiSecret);
+}
+
+async function fetchActiveByRoom(
+  roomIds: string[],
+  profiles: Map<string, UserProfileRow>,
+): Promise<Map<string, Array<Record<string, unknown>>>> {
+  const activeMap = new Map<string, Array<Record<string, unknown>>>();
+  const roomService = getRoomServiceClient();
+  if (!roomService || roomIds.length === 0) return activeMap;
+
+  const missingIds = new Set<string>();
+  const rawByRoom = new Map<
+    string,
+    Array<{ identity: string; name: string; avatarUrl: string | null }>
+  >();
+
+  await Promise.all(
+    roomIds.map(async (rid) => {
+      try {
+        const list = await Promise.race([
+          roomService.listParticipants(`live_room_${rid}`),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('timeout')), 2200),
+          ),
+        ]);
+        const entries = (list ?? []).map((p) => {
+          const identity = String(p.identity ?? '');
+          let avatarUrl: string | null = null;
+          if (p.metadata) {
+            try {
+              const meta = JSON.parse(p.metadata) as Record<string, unknown>;
+              if (meta.avatarUrl) avatarUrl = String(meta.avatarUrl);
+            } catch {}
+          }
+          if (identity && !profiles.has(identity) && UUID_REGEX.test(identity)) {
+            missingIds.add(identity);
+          }
+          return {
+            identity,
+            name: String(p.name ?? '').trim(),
+            avatarUrl,
+          };
+        });
+        rawByRoom.set(rid, entries);
+      } catch {
+        // Room not currently active in LiveKit (normal) or transient error
+      }
+    }),
+  );
+
+  if (missingIds.size > 0) {
+    const extra = await fetchProfilesMap(Array.from(missingIds));
+    extra.forEach((v, k) => profiles.set(k, v));
+  }
+
+  for (const [rid, entries] of rawByRoom.entries()) {
+    activeMap.set(
+      rid,
+      entries.map((e) => {
+        const prof = profiles.get(e.identity);
+        return {
+          ...formatUserSummary(prof, e.identity),
+          name:
+            (prof?.name && String(prof.name).trim()) ||
+            e.name ||
+            (prof?.username && String(prof.username).trim()) ||
+            'Glenn User',
+          avatar_url: prof?.avatarurl ? String(prof.avatarurl) : e.avatarUrl,
+        };
+      }),
+    );
+  }
+  return activeMap;
 }
 
 async function getMemberRow(roomId: string, userId: string): Promise<MemberRow | null> {
@@ -430,6 +517,11 @@ export async function GET(request: NextRequest) {
         roleByRoom.set(String(m.room_id), m.role);
       }
 
+      const activeByRoom = await fetchActiveByRoom(
+        Array.from(new Set(roomIds)),
+        profiles,
+      );
+
       const rooms = memberships
         .map((m) => {
           const r = roomsMap.get(String(m.room_id));
@@ -440,10 +532,16 @@ export async function GET(request: NextRequest) {
             roleByRoom.get(rid) ?? 'member',
             countMap.get(rid) ?? 1,
             previewMap.get(rid) ?? [],
+            activeByRoom.get(rid) ?? [],
           );
         })
         .filter((x): x is NonNullable<typeof x> => x !== null)
-        .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
+        .sort((a, b) => {
+          if (b.active_count !== a.active_count) {
+            return b.active_count - a.active_count;
+          }
+          return (b.updated_at || '').localeCompare(a.updated_at || '');
+        });
 
       const invites = incoming
         .map((inv) => {
@@ -455,7 +553,13 @@ export async function GET(request: NextRequest) {
             room_id: rid,
             status: 'pending',
             created_at: String(inv.created_at ?? ''),
-            room: formatRoom(r, null, countMap.get(rid) ?? 0, previewMap.get(rid) ?? []),
+            room: formatRoom(
+              r,
+              null,
+              countMap.get(rid) ?? 0,
+              previewMap.get(rid) ?? [],
+              activeByRoom.get(rid) ?? [],
+            ),
             inviter: formatUserSummary(
               profiles.get(String(inv.inviter_id)),
               String(inv.inviter_id),
