@@ -177,10 +177,11 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    // ── Anonymous channel messages ──
+    // ── Anonymous channel messages (cursor-paginated oldest load) ──
     if (mode === 'messages') {
       const channelId = (searchParams.get('channelId') || '').trim();
-      const limit = Math.min(Math.max(Number(searchParams.get('limit') || 60), 1), 100);
+      const limit = Math.min(Math.max(Number(searchParams.get('limit') || 40), 1), 80);
+      const before = (searchParams.get('before') || '').trim();
       if (!channelId) {
         return NextResponse.json({ error: 'channelId required.' }, { status: 400 });
       }
@@ -199,20 +200,28 @@ export async function GET(request: NextRequest) {
         return NextResponse.json({ error: 'Forbidden.' }, { status: 403 });
       }
 
-      const { data: msgRows, error } = await supabaseAdmin
+      let msgQuery = supabaseAdmin
         .from('channel_messages')
         .select('id, channel_id, text, image_url, audio_url, audio_duration_sec, created_at')
-        .eq('channel_id', channelId)
+        .eq('channel_id', channelId);
+      if (before) {
+        msgQuery = msgQuery.lt('created_at', before);
+      }
+
+      const { data: msgRows, error } = await msgQuery
         .order('created_at', { ascending: false })
-        .limit(limit);
+        .limit(limit + 1);
       if (error) {
         return NextResponse.json({ error: error.message }, { status: 500 });
       }
 
-      const chronological = ((msgRows ?? []) as Array<Record<string, unknown>>).reverse();
+      const rawList = (msgRows ?? []) as Array<Record<string, unknown>>;
+      const hasMore = rawList.length > limit;
+      const pageRows = hasMore ? rawList.slice(0, limit) : rawList;
+      const chronological = pageRows.reverse();
       const hydrated = await hydrateMessages(chronological, userId);
 
-      return NextResponse.json({ ok: true, data: hydrated });
+      return NextResponse.json({ ok: true, data: hydrated, has_more: hasMore });
     }
 
     // ── Owner-only: list current admins (NEVER shows regular followers!) ──
@@ -281,8 +290,17 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ ok: true, data: users ?? [] });
     }
 
-    // ── Default: mode=list (following w/ unread counts + discover) ──
+    // ── Default: mode=list (following w/ unread counts + paginated discover) ──
     const q = (searchParams.get('q') || '').replace(/[,%()]/g, ' ').trim();
+    const discoverOffset = Math.max(
+      Math.trunc(Number(searchParams.get('discoverOffset') || '0') || 0),
+      0,
+    );
+    const discoverLimit = Math.min(
+      Math.max(Math.trunc(Number(searchParams.get('discoverLimit') || '20') || 20), 1),
+      40,
+    );
+    const includeFollowing = discoverOffset === 0;
 
     const { data: myMemberships } = await supabaseAdmin
       .from('channel_members')
@@ -314,30 +332,30 @@ export async function GET(request: NextRequest) {
       .eq('is_public', true)
       .order('is_verified', { ascending: false })
       .order('follower_count', { ascending: false })
-      .limit(40);
+      .range(discoverOffset, discoverOffset + discoverLimit);
     if (q) {
       discoverQuery = discoverQuery.or(`name.ilike.%${q}%,description.ilike.%${q}%`);
     }
 
     const [followedRes, discoverRes] = await Promise.all([
-      followedIds.length > 0
+      includeFollowing && followedIds.length > 0
         ? supabaseAdmin
             .from('channels')
             .select('*')
             .in('id', followedIds)
             .order('last_message_at', { ascending: false, nullsFirst: false })
         : Promise.resolve({ data: [] as Array<Record<string, unknown>> }),
-      !q
-        ? serverCache.getOrSet('channels:discover_public_v1', 30_000, async () => {
+      !q && discoverOffset === 0 && discoverLimit === 20
+        ? serverCache.getOrSet('channels:discover_public_v2', 30_000, async () => {
             const { data } = await discoverQuery;
             return { data: (data ?? []) as Array<Record<string, unknown>> };
           })
         : discoverQuery,
     ]);
 
-    // Compute unread counts per followed channel accurately
+    // Compute unread counts per followed channel only on page 0
     const unreadMap = new Map<string, number>();
-    if (followedIds.length > 0) {
+    if (includeFollowing && followedIds.length > 0) {
       await Promise.all(
         followedIds.map(async (cid) => {
           const mem = membershipMap.get(cid);
@@ -352,22 +370,28 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const following = ((followedRes.data ?? []) as Array<Record<string, unknown>>)
-      .filter((c) => {
-        if (!q) return true;
-        const lq = q.toLowerCase();
-        return (
-          String(c.name ?? '').toLowerCase().includes(lq) ||
-          String(c.description ?? '').toLowerCase().includes(lq)
-        );
-      })
-      .map((c) => {
-        const cid = String(c.id);
-        return formatChannel(c, membershipMap.get(cid) ?? null, unreadMap.get(cid) ?? 0);
-      });
+    const following = includeFollowing
+      ? ((followedRes.data ?? []) as Array<Record<string, unknown>>)
+          .filter((c) => {
+            if (!q) return true;
+            const lq = q.toLowerCase();
+            return (
+              String(c.name ?? '').toLowerCase().includes(lq) ||
+              String(c.description ?? '').toLowerCase().includes(lq)
+            );
+          })
+          .map((c) => {
+            const cid = String(c.id);
+            return formatChannel(c, membershipMap.get(cid) ?? null, unreadMap.get(cid) ?? 0);
+          })
+      : [];
+
+    const rawDiscover = (discoverRes.data ?? []) as Array<Record<string, unknown>>;
+    const hasMoreDiscover = rawDiscover.length > discoverLimit;
+    const discoverSlice = hasMoreDiscover ? rawDiscover.slice(0, discoverLimit) : rawDiscover;
 
     const followedSet = new Set(followedIds);
-    const discover = ((discoverRes.data ?? []) as Array<Record<string, unknown>>)
+    const discover = discoverSlice
       .filter((c) => !followedSet.has(String(c.id)))
       .map((c) => formatChannel(c, null, 0));
 
@@ -375,7 +399,13 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       ok: true,
-      data: { following, discover, total_unread: totalUnread },
+      data: {
+        following,
+        discover,
+        total_unread: totalUnread,
+        has_more_discover: hasMoreDiscover,
+        next_discover_offset: discoverOffset + discoverSlice.length,
+      },
     });
   } catch (err) {
     console.error('[api-v2/channels] GET error:', err);

@@ -88,18 +88,26 @@ export async function GET(request: NextRequest) {
         );
       }
 
-      const { data: msgs, error: msgErr } = await supabaseAdmin
+      const limit = Math.min(Math.max(Number(searchParams.get('limit') || 60), 1), 150);
+      const before = (searchParams.get('before') || '').trim();
+      let msgQuery = supabaseAdmin
         .from('tier_scrim_messages')
         .select('*')
-        .eq('scrim_id', scrimId)
-        .order('created_at', { ascending: true })
-        .limit(250);
+        .eq('scrim_id', scrimId);
+      if (before) {
+        msgQuery = msgQuery.lt('created_at', before);
+      }
+      const { data: rawMsgs, error: msgErr } = await msgQuery
+        .order('created_at', { ascending: false })
+        .limit(limit + 1);
       if (msgErr) {
         return NextResponse.json(
           { error: 'Failed to load chat', message: msgErr.message },
           { status: 500 },
         );
       }
+      const hasMoreChat = (rawMsgs ?? []).length > limit;
+      const msgs = (hasMoreChat ? (rawMsgs ?? []).slice(0, limit) : (rawMsgs ?? [])).reverse();
 
       const senderIds = Array.from(
         new Set((msgs ?? []).map((m) => String(m.sender_id ?? '')).filter(Boolean)),
@@ -119,52 +127,63 @@ export async function GET(request: NextRequest) {
         ...m,
         sender: senderMap.get(String(m.sender_id ?? '')) ?? null,
       }));
-      return NextResponse.json({ ok: true, data: hydrated });
+      return NextResponse.json({ ok: true, data: hydrated, has_more: hasMoreChat });
     }
 
-    // ── Team tier dashboard & scrim history ──
+    // ── Team tier dashboard & scrim history (paginated) ──
     if (mode === 'history') {
       const teamId = (searchParams.get('teamId') || '').trim();
       const gameId = (searchParams.get('gameId') || '').trim();
+      const limit = Math.min(Math.max(Number(searchParams.get('limit') || 20), 1), 50);
+      const offset = Math.max(Math.trunc(Number(searchParams.get('offset') || 0) || 0), 0);
       if (!teamId) {
         return NextResponse.json({ error: 'teamId is required' }, { status: 400 });
       }
-      const tiersMap = await fetchTeamTiersMap([teamId]);
-      const tiers = tiersMap.get(teamId) ?? [];
+      const tiers =
+        offset === 0
+          ? (await fetchTeamTiersMap([teamId])).get(teamId) ?? []
+          : [];
 
-      let standingsQuery = supabaseAdmin
+      const { data: standingsRaw } = await supabaseAdmin
         .from('tier_scrim_final_standings')
         .select(
           '*, scrim:tier_scrims(id, title, game_id, target_tier, scheduled_at, match_count, finalized_at, game:games(id, name, slug, icon_url))',
         )
         .eq('team_id', teamId)
         .order('created_at', { ascending: false })
-        .limit(40);
-      const { data: standings } = await standingsQuery;
+        .range(offset, offset + limit);
 
-      const filteredHistory = ((standings ?? []) as Array<Record<string, unknown>>).filter(
-        (row) => {
-          if (!gameId) return true;
-          const sc = row.scrim as Record<string, unknown> | null;
-          return String(sc?.game_id ?? '') === gameId;
-        },
-      );
+      const rawList = (standingsRaw ?? []) as Array<Record<string, unknown>>;
+      const hasMoreHistory = rawList.length > limit;
+      const standingsSlice = hasMoreHistory ? rawList.slice(0, limit) : rawList;
 
-      let auditQuery = supabaseAdmin
-        .from('tier_scrim_change_audit')
-        .select('*')
-        .eq('team_id', teamId)
-        .order('created_at', { ascending: false })
-        .limit(40);
-      if (gameId) auditQuery = auditQuery.eq('game_id', gameId);
-      const { data: audit } = await auditQuery;
+      const filteredHistory = standingsSlice.filter((row) => {
+        if (!gameId) return true;
+        const sc = row.scrim as Record<string, unknown> | null;
+        return String(sc?.game_id ?? '') === gameId;
+      });
+
+      let audit: Array<Record<string, unknown>> = [];
+      if (offset === 0) {
+        let auditQuery = supabaseAdmin
+          .from('tier_scrim_change_audit')
+          .select('*')
+          .eq('team_id', teamId)
+          .order('created_at', { ascending: false })
+          .limit(30);
+        if (gameId) auditQuery = auditQuery.eq('game_id', gameId);
+        const { data: auditRows } = await auditQuery;
+        audit = (auditRows ?? []) as Array<Record<string, unknown>>;
+      }
 
       return NextResponse.json({
         ok: true,
         data: {
           tiers,
           history: filteredHistory,
-          audit: audit ?? [],
+          audit,
+          has_more: hasMoreHistory,
+          next_offset: offset + standingsSlice.length,
         },
       });
     }
@@ -382,7 +401,10 @@ export async function GET(request: NextRequest) {
     }
 
     // Strict game-based scrim visibility: only return scrims for user's selected games
+    const listLimit = Math.min(Math.max(Number(searchParams.get('limit') || 40), 1), 80);
+    const listOffset = Math.max(Math.trunc(Number(searchParams.get('offset') || 0) || 0), 0);
     let scrimRows: Array<Record<string, unknown>> = [];
+    let hasMoreScrims = false;
     if (playedGameIds.length > 0) {
       const { data } = await supabaseAdmin
         .from('tier_scrims')
@@ -390,8 +412,10 @@ export async function GET(request: NextRequest) {
         .in('game_id', playedGameIds)
         .neq('status', 'cancelled')
         .order('scheduled_at', { ascending: true })
-        .limit(80);
-      scrimRows = (data ?? []) as Array<Record<string, unknown>>;
+        .range(listOffset, listOffset + listLimit);
+      const raw = (data ?? []) as Array<Record<string, unknown>>;
+      hasMoreScrims = raw.length > listLimit;
+      scrimRows = hasMoreScrims ? raw.slice(0, listLimit) : raw;
     }
 
     // Always include user's hosted scrims if they are a host (even outside their played games)
@@ -490,6 +514,8 @@ export async function GET(request: NextRequest) {
         played_games: playedGamesRes.data ?? [],
         is_any_host: isAnyHost,
         is_admin: admin,
+        has_more: hasMoreScrims,
+        next_offset: listOffset + scrimRows.length,
       },
     });
   } catch (err) {
