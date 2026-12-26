@@ -5,8 +5,8 @@ import { supabaseAdmin } from '@/lib/supabase';
 import { serverCache } from '@/lib/server-cache';
 
 const MAINTENANCE_CACHE_KEY = 'app_config:maintenance';
-const MAINTENANCE_CACHE_TTL_MS = 60_000; // 60 seconds
-const MAINTENANCE_STALE_TTL_MS = 5 * 60_000; // serve stale for up to 5m while revalidating
+const MAINTENANCE_CACHE_TTL_MS = 180_000; // 3 minutes
+const MAINTENANCE_STALE_TTL_MS = 15 * 60_000; // serve stale for up to 15m while revalidating
 
 type MaintenanceState = {
   maintenance_mode: boolean;

@@ -4,6 +4,7 @@ import { after, NextRequest, NextResponse } from 'next/server';
 
 import { guardApiV2Request, readJsonBody } from '@/lib/api-v2-guards';
 import { sendFcmToUsers } from '@/lib/fcm';
+import { serverCache } from '@/lib/server-cache';
 import { supabaseAdmin } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
@@ -104,6 +105,38 @@ async function fetchActiveByRoom(
   const roomService = getRoomServiceClient();
   if (!roomService || roomIds.length === 0) return activeMap;
 
+  const sortedKey = `livekit:active:${roomIds.slice().sort().join(',')}`;
+  const cached = serverCache.get<Record<string, Array<Record<string, unknown>>>>(sortedKey);
+  if (cached) {
+    for (const [k, v] of Object.entries(cached)) {
+      activeMap.set(k, v);
+    }
+    return activeMap;
+  }
+
+  const roomNames = roomIds.map((rid) => `live_room_${rid}`);
+  let activeRoomIds: string[] = [];
+  try {
+    // Single batch call instead of N per-room listParticipants calls
+    const liveRooms = await Promise.race([
+      roomService.listRooms(roomNames),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('timeout')), 1200),
+      ),
+    ]);
+    activeRoomIds = (liveRooms ?? [])
+      .filter((lr) => (lr.numParticipants ?? 0) > 0 && lr.name.startsWith('live_room_'))
+      .map((lr) => lr.name.slice('live_room_'.length));
+  } catch {
+    serverCache.set(sortedKey, {}, 10_000);
+    return activeMap;
+  }
+
+  if (activeRoomIds.length === 0) {
+    serverCache.set(sortedKey, {}, 10_000);
+    return activeMap;
+  }
+
   const missingIds = new Set<string>();
   const rawByRoom = new Map<
     string,
@@ -111,12 +144,12 @@ async function fetchActiveByRoom(
   >();
 
   await Promise.all(
-    roomIds.map(async (rid) => {
+    activeRoomIds.map(async (rid) => {
       try {
         const list = await Promise.race([
           roomService.listParticipants(`live_room_${rid}`),
           new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('timeout')), 2200),
+            setTimeout(() => reject(new Error('timeout')), 1200),
           ),
         ]);
         const entries = (list ?? []).map((p) => {
@@ -139,7 +172,7 @@ async function fetchActiveByRoom(
         });
         rawByRoom.set(rid, entries);
       } catch {
-        // Room not currently active in LiveKit (normal) or transient error
+        // Ignore transient per-room timeout
       }
     }),
   );
@@ -149,23 +182,25 @@ async function fetchActiveByRoom(
     extra.forEach((v, k) => profiles.set(k, v));
   }
 
+  const serializable: Record<string, Array<Record<string, unknown>>> = {};
   for (const [rid, entries] of rawByRoom.entries()) {
-    activeMap.set(
-      rid,
-      entries.map((e) => {
-        const prof = profiles.get(e.identity);
-        return {
-          ...formatUserSummary(prof, e.identity),
-          name:
-            (prof?.name && String(prof.name).trim()) ||
-            e.name ||
-            (prof?.username && String(prof.username).trim()) ||
-            'Glenn User',
-          avatar_url: prof?.avatarurl ? String(prof.avatarurl) : e.avatarUrl,
-        };
-      }),
-    );
+    const formatted = entries.map((e) => {
+      const prof = profiles.get(e.identity);
+      return {
+        ...formatUserSummary(prof, e.identity),
+        name:
+          (prof?.name && String(prof.name).trim()) ||
+          e.name ||
+          (prof?.username && String(prof.username).trim()) ||
+          'Glenn User',
+        avatar_url: prof?.avatarurl ? String(prof.avatarurl) : e.avatarUrl,
+      };
+    });
+    activeMap.set(rid, formatted);
+    serializable[rid] = formatted;
   }
+
+  serverCache.set(sortedKey, serializable, 10_000);
   return activeMap;
 }
 
