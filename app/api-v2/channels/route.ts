@@ -151,6 +151,32 @@ export async function GET(request: NextRequest) {
       });
     }
 
+    // ── Resolve channel owner DM target when a user taps @DMme in a channel ──
+    if (mode === 'resolve_dm') {
+      const channelId = (searchParams.get('channelId') || '').trim();
+      if (!channelId) {
+        return NextResponse.json({ error: 'channelId required.' }, { status: 400 });
+      }
+      const { data: ownerRow } = await supabaseAdmin
+        .from('channel_members')
+        .select('user_id')
+        .eq('channel_id', channelId)
+        .eq('role', 'owner')
+        .maybeSingle();
+      if (!ownerRow?.user_id) {
+        return NextResponse.json({ error: 'Owner not found.' }, { status: 404 });
+      }
+      const { data: profile } = await supabaseAdmin
+        .from('sensitive_userdata')
+        .select('id, name, username, avatarurl')
+        .eq('id', ownerRow.user_id)
+        .maybeSingle();
+      if (!profile) {
+        return NextResponse.json({ error: 'Profile not found.' }, { status: 404 });
+      }
+      return NextResponse.json({ ok: true, data: profile });
+    }
+
     // ── Single channel metadata (NO member list!) ──
     if (mode === 'detail') {
       const channelId = (searchParams.get('channelId') || '').trim();
