@@ -300,17 +300,31 @@ export async function GET(request: NextRequest) {
             if (recipientIds.length === 0) return;
 
             const roomTitle = String(roomRow?.name ?? 'Live Room');
+            const roomAvatarUrl = roomRow?.avatar_url
+              ? String(roomRow.avatar_url).trim()
+              : '';
+            const joinerAvatarUrl = profile?.avatarurl
+              ? String(profile.avatarurl).trim()
+              : '';
+
+            // Do NOT set imageUrl (avoids giant BigPictureStyle full-image banner).
+            // Pass compact avatar URLs in data so Android shows small circular icons.
             await sendFcmToUsers(supabaseAdmin, recipientIds, {
               title: roomTitle,
               body: `${displayName} joined the voice call`,
               androidChannelId: 'chat_messages_v3',
               priority: 'high',
-              imageUrl: roomRow?.avatar_url ? String(roomRow.avatar_url) : undefined,
               data: {
+                notification_type: 'live_room_joined',
                 type: 'live_room_joined',
                 room_id: roomId,
+                room_name: roomTitle,
+                room_avatar: roomAvatarUrl,
                 joiner_id: userId,
                 joiner_name: displayName,
+                joiner_avatar: joinerAvatarUrl,
+                sender_id: userId,
+                sender_avatarurl: joinerAvatarUrl,
               },
             });
           } catch (pushErr) {
