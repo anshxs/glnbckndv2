@@ -35,6 +35,7 @@ export async function generateR2UploadUrl({
     Bucket: r2BucketName,
     Key: key,
     ContentType: contentType,
+    CacheControl: 'public, max-age=31536000, immutable',
     ...(contentLength ? { ContentLength: contentLength } : {}),
   });
 
@@ -55,6 +56,7 @@ export async function generateR2PlaybackUrl({
   const command = new GetObjectCommand({
     Bucket: r2BucketName,
     Key: key,
+    ResponseCacheControl: 'public, max-age=31536000, immutable',
   });
 
   return getSignedUrl(r2Client, command, { expiresIn });

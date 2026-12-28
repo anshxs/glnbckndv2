@@ -44,13 +44,13 @@ export async function GET(req: NextRequest) {
 
     const rawUrl = video.video_url || '';
     if (rawUrl.startsWith('r2://')) {
-      objectKey = rawUrl.replace('r2://', '');
+      objectKey = rawUrl.replace('r2://', '').split('?')[0];
     } else if (rawUrl.includes('/sparks/')) {
-      objectKey = 'sparks/' + rawUrl.split('/sparks/')[1];
+      objectKey = 'sparks/' + rawUrl.split('/sparks/')[1].split('?')[0];
     } else if (rawUrl.startsWith('sparks/')) {
-      objectKey = rawUrl;
+      objectKey = rawUrl.split('?')[0];
     } else if (rawUrl.includes('.r2.cloudflarestorage.com/')) {
-      const parts = rawUrl.split('.r2.cloudflarestorage.com/')[1];
+      const parts = rawUrl.split('.r2.cloudflarestorage.com/')[1].split('?')[0];
       objectKey = parts.includes('/') ? parts.substring(parts.indexOf('/') + 1) : parts;
     } else {
       // Direct external URL fallback (e.g. legacy CDN or direct http link)

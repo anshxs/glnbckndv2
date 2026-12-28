@@ -36,11 +36,11 @@ export async function resolveVideoPlaybackUrl(rawUrl: string): Promise<string> {
     try {
       let key = '';
       if (rawUrl.includes('/sparks/')) {
-        key = 'sparks/' + rawUrl.split('/sparks/')[1];
+        key = 'sparks/' + rawUrl.split('/sparks/')[1].split('?')[0];
       } else if (rawUrl.includes('/chat/')) {
-        key = 'chat/' + rawUrl.split('/chat/')[1];
+        key = 'chat/' + rawUrl.split('/chat/')[1].split('?')[0];
       } else if (rawUrl.includes('.r2.cloudflarestorage.com/')) {
-        const parts = rawUrl.split('.r2.cloudflarestorage.com/')[1];
+        const parts = rawUrl.split('.r2.cloudflarestorage.com/')[1].split('?')[0];
         key = parts.includes('/') ? parts.substring(parts.indexOf('/') + 1) : parts;
       }
 
