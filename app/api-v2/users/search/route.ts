@@ -99,12 +99,23 @@ export async function GET(request: NextRequest) {
   }
 
   if (mode === 'suggested') {
-    const { data, error } = await supabaseAdmin
+    let { data, error } = await supabaseAdmin
       .from('sensitive_userdata')
       .select(
-        'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick',
+        'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick, verification_priority',
       )
+      .order('verification_priority', { ascending: false })
+      .order('is_bluetick', { ascending: false })
       .limit(limit);
+    if (error && error.code === '42703') {
+      ({ data, error } = await supabaseAdmin
+        .from('sensitive_userdata')
+        .select(
+          'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick',
+        )
+        .order('is_bluetick', { ascending: false })
+        .limit(limit));
+    }
     if (error) {
       return NextResponse.json(
         { error: 'Failed to load suggested users', message: error.message },
@@ -118,27 +129,41 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ ok: true, data: [] });
   }
 
-  let query = supabaseAdmin
-    .from('sensitive_userdata')
-    .select(
-      'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick',
-    )
-    .neq('id', auth.user.id);
+  const runSearch = async (withPriority: boolean) => {
+    let query = supabaseAdmin
+      .from('sensitive_userdata')
+      .select(
+        withPriority
+          ? 'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick, verification_priority'
+          : 'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick',
+      )
+      .neq('id', auth.user.id);
 
-  if (scopedIds !== null) {
-    query = query.in('id', scopedIds);
-  }
-
-  if (q) {
-    const safeQ = q.replace(/[,%()]/g, ' ').trim();
-    if (safeQ) {
-      query = query.or(
-        `ffuid.ilike.%${safeQ}%,ffname.ilike.%${safeQ}%,name.ilike.%${safeQ}%,username.ilike.%${safeQ}%`,
-      );
+    if (scopedIds !== null) {
+      query = query.in('id', scopedIds);
     }
-  }
 
-  const { data, error } = await query.range(offset, offset + limit - 1);
+    if (q) {
+      const safeQ = q.replace(/[,%()]/g, ' ').trim();
+      if (safeQ) {
+        query = query.or(
+          `ffuid.ilike.%${safeQ}%,ffname.ilike.%${safeQ}%,name.ilike.%${safeQ}%,username.ilike.%${safeQ}%`,
+        );
+      }
+    }
+
+    if (withPriority) {
+      query = query.order('verification_priority', { ascending: false });
+    }
+    return query
+      .order('is_bluetick', { ascending: false })
+      .range(offset, offset + limit - 1);
+  };
+
+  let { data, error } = await runSearch(true);
+  if (error && error.code === '42703') {
+    ({ data, error } = await runSearch(false));
+  }
   if (error) {
     console.error('[api-v2/users/search] GET failed:', error);
     return NextResponse.json(

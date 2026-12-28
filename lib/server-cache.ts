@@ -56,6 +56,10 @@ class MemoryTtlCache {
     });
   }
 
+  invalidate(key: string): void {
+    this.store.delete(key);
+  }
+
   /**
    * Deduplicates concurrent misses so thundering herds only hit Supabase once.
    */
