@@ -24,6 +24,16 @@ export async function GET(
   if (auth.response) return auth.response;
 
   const { id: targetUserId } = await context.params;
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      targetUserId,
+    )
+  ) {
+    return NextResponse.json(
+      { error: 'Invalid profile ID', message: 'Expected a valid user UUID.' },
+      { status: 400 },
+    );
+  }
   const currentUserId = auth.user.id;
   const { searchParams } = new URL(request.url);
   const type = searchParams.get('type')?.trim() || 'summary';
