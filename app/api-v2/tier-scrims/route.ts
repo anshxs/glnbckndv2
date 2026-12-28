@@ -376,20 +376,30 @@ export async function GET(request: NextRequest) {
           .order('created_at', { ascending: false }),
         supabaseAdmin
           .from('finder_team_members')
-          .select('team_id')
+          .select('team_id, user_id')
           .in('team_id', myTeamIds),
         fetchTeamTiersMap(myTeamIds),
       ]);
-      const counts = new Map<string, number>();
+      const rosterSets = new Map<string, Set<string>>();
+      for (const t of teamRowsRes.data ?? []) {
+        const tid = String(t.id);
+        const set = new Set<string>();
+        if (t.leader_id) set.add(String(t.leader_id));
+        rosterSets.set(tid, set);
+      }
       for (const m of memberCountRes.data ?? []) {
         const tid = String(m.team_id);
-        counts.set(tid, (counts.get(tid) ?? 0) + 1);
+        const uid = m.user_id ? String(m.user_id) : '';
+        if (!uid) continue;
+        const set = rosterSets.get(tid) ?? new Set<string>();
+        set.add(uid);
+        rosterSets.set(tid, set);
       }
       myTeams = (teamRowsRes.data ?? []).map((t) => {
         const tid = String(t.id);
         return {
           ...t,
-          member_count: counts.get(tid) ?? 1,
+          member_count: rosterSets.get(tid)?.size ?? 1,
           is_leader: String(t.leader_id) === userId,
           tiers: tiersMap.get(tid) ?? [],
         };
@@ -397,10 +407,11 @@ export async function GET(request: NextRequest) {
     }
 
     // Strict game-based scrim visibility: only return scrims for user's selected games
-    const listLimit = Math.min(Math.max(Number(searchParams.get('limit') || 40), 1), 80);
+    const listLimit = Math.min(Math.max(Number(searchParams.get('limit') || 20), 1), 80);
     const listOffset = Math.max(Math.trunc(Number(searchParams.get('offset') || 0) || 0), 0);
     let scrimRows: Array<Record<string, unknown>> = [];
     let hasMoreScrims = false;
+    let basePageCount = 0;
     if (playedGameIds.length > 0) {
       const { data } = await supabaseAdmin
         .from('tier_scrims')
@@ -412,10 +423,11 @@ export async function GET(request: NextRequest) {
       const raw = (data ?? []) as Array<Record<string, unknown>>;
       hasMoreScrims = raw.length > listLimit;
       scrimRows = hasMoreScrims ? raw.slice(0, listLimit) : raw;
+      basePageCount = scrimRows.length;
     }
 
-    // Always include user's hosted scrims if they are a host (even outside their played games)
-    if (isAnyHost) {
+    // Always include user's hosted scrims on first page if they are a host
+    if (isAnyHost && listOffset === 0) {
       const { data: hostScrims } = await supabaseAdmin
         .from('tier_scrims')
         .select('*, game:games(id, name, slug, icon_url)')
@@ -428,6 +440,14 @@ export async function GET(request: NextRequest) {
         if (!seen.has(String(hs.id))) scrimRows.push(hs);
       }
     }
+
+    // Always sort chronologically by scheduled_at ascending (earliest first)
+    scrimRows.sort((a, b) => {
+      const ta = a.scheduled_at ? Date.parse(String(a.scheduled_at)) : Number.MAX_SAFE_INTEGER;
+      const tb = b.scheduled_at ? Date.parse(String(b.scheduled_at)) : Number.MAX_SAFE_INTEGER;
+      return (Number.isFinite(ta) ? ta : Number.MAX_SAFE_INTEGER) -
+        (Number.isFinite(tb) ? tb : Number.MAX_SAFE_INTEGER);
+    });
 
     const scrimIds = scrimRows.map((s) => String(s.id));
     const hostIds = Array.from(
@@ -511,7 +531,7 @@ export async function GET(request: NextRequest) {
         is_any_host: isAnyHost,
         is_admin: admin,
         has_more: hasMoreScrims,
-        next_offset: listOffset + scrimRows.length,
+        next_offset: listOffset + basePageCount,
       },
     });
   } catch (err) {
@@ -660,13 +680,21 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // Build immutable roster snapshot
+      // Build immutable roster snapshot and enforce exact 4-player team size
       const rosterIds = Array.from(
         new Set([
           String(team.leader_id),
           ...members.map((m) => String(m.user_id)),
-        ]),
+        ].filter(Boolean)),
       );
+      if (rosterIds.length !== 4) {
+        return NextResponse.json(
+          {
+            error: `Only teams with exactly 4 players can register. "${team.name}" currently has ${rosterIds.length} player${rosterIds.length === 1 ? '' : 's'}.`,
+          },
+          { status: 400 },
+        );
+      }
       const { data: rosterProfiles } = await supabaseAdmin
         .from('sensitive_userdata')
         .select('id, name, username, avatarurl, ffuid, ffname')
