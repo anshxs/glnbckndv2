@@ -4,6 +4,7 @@ import {
   blockApiV2IfMaintenance,
   requireApiV2Auth,
 } from '@/lib/api-v2-guards';
+import { serverCache } from '@/lib/server-cache';
 import { supabaseAdmin } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
@@ -99,87 +100,121 @@ export async function GET(request: NextRequest) {
   }
 
   if (mode === 'suggested') {
-    const primary = await supabaseAdmin
-      .from('sensitive_userdata')
-      .select(
-        'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick, verification_priority',
-      )
-      .order('verification_priority', { ascending: false })
-      .order('is_bluetick', { ascending: false })
-      .limit(limit);
-    let rows = (primary.data ?? null) as unknown as Array<Record<string, unknown>> | null;
-    let error = primary.error;
-    if (error && error.code === '42703') {
-      const fallback = await supabaseAdmin
+    const cacheKey = `users:suggested_v1:${limit}`;
+    const rows = await serverCache.getOrSet(cacheKey, 60_000, async () => {
+      const primary = await supabaseAdmin
         .from('sensitive_userdata')
         .select(
-          'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick',
+          'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick, verification_priority',
         )
+        .order('verification_priority', { ascending: false })
         .order('is_bluetick', { ascending: false })
         .limit(limit);
-      rows = (fallback.data ?? null) as unknown as Array<Record<string, unknown>> | null;
-      error = fallback.error;
-    }
-    if (error) {
-      return NextResponse.json(
-        { error: 'Failed to load suggested users', message: error.message },
-        { status: 500 },
-      );
-    }
-    return NextResponse.json({ ok: true, data: rows ?? [] });
+      let data = (primary.data ?? null) as unknown as Array<Record<string, unknown>> | null;
+      let error = primary.error;
+      if (error && error.code === '42703') {
+        const fallback = await supabaseAdmin
+          .from('sensitive_userdata')
+          .select(
+            'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick',
+          )
+          .order('is_bluetick', { ascending: false })
+          .limit(limit);
+        data = (fallback.data ?? null) as unknown as Array<Record<string, unknown>> | null;
+        error = fallback.error;
+      }
+      if (error) {
+        throw error;
+      }
+      return data ?? [];
+    });
+    const filtered = rows.filter((u) => String(u.id ?? '') !== auth.user.id);
+    return NextResponse.json({ ok: true, data: filtered });
   }
 
   if (!q && filter === 'all') {
     return NextResponse.json({ ok: true, data: [] });
   }
 
-  const runSearch = async (withPriority: boolean) => {
-    const cols = withPriority
-      ? 'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick, verification_priority'
-      : 'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick';
-    let query = supabaseAdmin
-      .from('sensitive_userdata')
-      .select(cols)
-      .neq('id', auth.user.id);
+  // Avoid expensive 4-column ILIKE scans across all users for single-character input
+  const safeQ = q.replace(/[,%()]/g, ' ').trim();
+  if (filter === 'all' && safeQ.length < 2) {
+    return NextResponse.json({ ok: true, data: [], hasMore: false });
+  }
 
-    if (scopedIds !== null) {
-      query = query.in('id', scopedIds);
-    }
+  const canCacheGlobal =
+    filter === 'all' && !includeEmail && offset === 0 && safeQ.length >= 2;
 
-    if (q) {
-      const safeQ = q.replace(/[,%()]/g, ' ').trim();
+  const fetchSearchRows = async (
+    excludeSelfInDb: boolean,
+    fetchLimit: number,
+  ) => {
+    const runSearch = async (withPriority: boolean) => {
+      const cols = withPriority
+        ? 'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick, verification_priority'
+        : 'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick';
+      let query = supabaseAdmin.from('sensitive_userdata').select(cols);
+      if (excludeSelfInDb) {
+        query = query.neq('id', auth.user.id);
+      }
+
+      if (scopedIds !== null) {
+        query = query.in('id', scopedIds);
+      }
+
       if (safeQ) {
         query = query.or(
           `ffuid.ilike.%${safeQ}%,ffname.ilike.%${safeQ}%,name.ilike.%${safeQ}%,username.ilike.%${safeQ}%`,
         );
       }
-    }
 
-    if (withPriority) {
-      query = query.order('verification_priority', { ascending: false });
-    }
-    const res = await query
-      .order('is_bluetick', { ascending: false })
-      .range(offset, offset + limit - 1);
-    return {
-      data: (res.data ?? null) as unknown as Array<Record<string, unknown>> | null,
-      error: res.error,
+      if (withPriority) {
+        query = query.order('verification_priority', { ascending: false });
+      }
+      const res = await query
+        .order('is_bluetick', { ascending: false })
+        .range(offset, offset + fetchLimit - 1);
+      return {
+        data: (res.data ?? null) as unknown as Array<Record<string, unknown>> | null,
+        error: res.error,
+      };
     };
+
+    let { data, error } = await runSearch(true);
+    if (error && error.code === '42703') {
+      ({ data, error } = await runSearch(false));
+    }
+    if (error) {
+      throw error;
+    }
+    return data ?? [];
   };
 
-  let { data, error } = await runSearch(true);
-  if (error && error.code === '42703') {
-    ({ data, error } = await runSearch(false));
-  }
-  if (error) {
+  let rawRows: Array<Record<string, unknown>>;
+  try {
+    if (canCacheGlobal) {
+      const cacheKey = `users:search_v1:${safeQ.toLowerCase()}:${limit}`;
+      const cached = await serverCache.getOrSet(cacheKey, 30_000, async () =>
+        fetchSearchRows(false, limit + 1),
+      );
+      rawRows = cached
+        .filter((u) => String(u.id ?? '') !== auth.user.id)
+        .slice(0, limit);
+    } else {
+      rawRows = await fetchSearchRows(true, limit);
+    }
+  } catch (error) {
     console.error('[api-v2/users/search] GET failed:', error);
     return NextResponse.json(
-      { error: 'Failed to search users', message: error.message },
+      {
+        error: 'Failed to search users',
+        message: error instanceof Error ? error.message : 'Database error',
+      },
       { status: 500 },
     );
   }
 
-  let results: Array<Record<string, unknown>> = (data ?? []).map((u) => ({ ...u }));
+  let results: Array<Record<string, unknown>> = rawRows.map((u) => ({ ...u }));
 
   if (includeEmail && results.length > 0) {
     results = await Promise.all(

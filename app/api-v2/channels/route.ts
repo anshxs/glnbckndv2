@@ -497,6 +497,8 @@ export async function POST(request: NextRequest) {
         last_read_at: new Date().toISOString(),
       });
 
+      serverCache.invalidate('channels:discover_public_v2');
+
       return NextResponse.json({
         ok: true,
         data: formatChannel(
@@ -537,6 +539,7 @@ export async function POST(request: NextRequest) {
       if (error) {
         return NextResponse.json({ error: error.message }, { status: 500 });
       }
+      serverCache.invalidate('channels:discover_public_v2');
       return NextResponse.json({
         ok: true,
         data: formatChannel(updated as Record<string, unknown>, me, 0),
@@ -896,6 +899,93 @@ export async function POST(request: NextRequest) {
         .eq('channel_id', channelId)
         .eq('user_id', userId);
 
+      return NextResponse.json({ ok: true });
+    }
+
+    // ── Delete Channel (owner only) ──
+    if (action === 'delete_channel') {
+      const channelId = String(body.channelId ?? '').trim();
+      if (!channelId) {
+        return NextResponse.json({ error: 'Missing channelId.' }, { status: 400 });
+      }
+
+      const [me, channelRow] = await Promise.all([
+        getMemberRow(channelId, userId),
+        supabaseAdmin
+          .from('channels')
+          .select('id, owner_id')
+          .eq('id', channelId)
+          .maybeSingle(),
+      ]);
+
+      const channelData = channelRow.data as { id?: string; owner_id?: string } | null;
+      if (!channelData?.id) {
+        return NextResponse.json({ error: 'Channel not found.' }, { status: 404 });
+      }
+
+      const isOwner = me?.role === 'owner' || channelData.owner_id === userId;
+      if (!isOwner) {
+        return NextResponse.json(
+          { error: 'Only the channel owner can delete this channel.' },
+          { status: 403 },
+        );
+      }
+
+      // Clean up child rows & audio files safely regardless of FK cascade setup
+      const { data: msgRows } = await supabaseAdmin
+        .from('channel_messages')
+        .select('id, audio_url')
+        .eq('channel_id', channelId);
+
+      const msgs = (msgRows ?? []) as Array<{ id: string; audio_url?: string | null }>;
+      const msgIds = msgs.map((m) => String(m.id)).filter(Boolean);
+
+      if (msgIds.length > 0) {
+        // Delete in batches to avoid oversized IN filters on large channels
+        for (let i = 0; i < msgIds.length; i += 200) {
+          const chunk = msgIds.slice(i, i + 200);
+          await Promise.all([
+            supabaseAdmin.from('channel_message_reactions').delete().in('message_id', chunk),
+            supabaseAdmin.from('channel_message_authors').delete().in('message_id', chunk),
+          ]);
+        }
+      }
+
+      const bucket = process.env.SUPABASE_STORAGE_BUCKET?.trim() || 'media';
+      const audioPaths: string[] = [];
+      for (const m of msgs) {
+        const url = m.audio_url ? String(m.audio_url) : '';
+        const marker = '/channel_audio/';
+        const idx = url.indexOf(marker);
+        if (idx >= 0) {
+          const filePart = url.slice(idx + 1).split('?')[0];
+          if (filePart) audioPaths.push(filePart);
+        }
+      }
+      if (audioPaths.length > 0) {
+        try {
+          await supabaseAdmin.storage.from(bucket).remove(audioPaths);
+        } catch {
+          // Best-effort storage cleanup
+        }
+      }
+
+      await supabaseAdmin.from('channel_messages').delete().eq('channel_id', channelId);
+      await supabaseAdmin.from('channel_members').delete().eq('channel_id', channelId);
+
+      const { error: deleteErr } = await supabaseAdmin
+        .from('channels')
+        .delete()
+        .eq('id', channelId);
+
+      if (deleteErr) {
+        return NextResponse.json(
+          { error: deleteErr.message || 'Could not delete channel.' },
+          { status: 500 },
+        );
+      }
+
+      serverCache.invalidate('channels:discover_public_v2');
       return NextResponse.json({ ok: true });
     }
 
