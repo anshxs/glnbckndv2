@@ -99,7 +99,7 @@ export async function GET(request: NextRequest) {
   }
 
   if (mode === 'suggested') {
-    let { data, error } = await supabaseAdmin
+    const primary = await supabaseAdmin
       .from('sensitive_userdata')
       .select(
         'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick, verification_priority',
@@ -107,14 +107,18 @@ export async function GET(request: NextRequest) {
       .order('verification_priority', { ascending: false })
       .order('is_bluetick', { ascending: false })
       .limit(limit);
+    let rows = (primary.data ?? null) as unknown as Array<Record<string, unknown>> | null;
+    let error = primary.error;
     if (error && error.code === '42703') {
-      ({ data, error } = await supabaseAdmin
+      const fallback = await supabaseAdmin
         .from('sensitive_userdata')
         .select(
           'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick',
         )
         .order('is_bluetick', { ascending: false })
-        .limit(limit));
+        .limit(limit);
+      rows = (fallback.data ?? null) as unknown as Array<Record<string, unknown>> | null;
+      error = fallback.error;
     }
     if (error) {
       return NextResponse.json(
@@ -122,7 +126,7 @@ export async function GET(request: NextRequest) {
         { status: 500 },
       );
     }
-    return NextResponse.json({ ok: true, data: data ?? [] });
+    return NextResponse.json({ ok: true, data: rows ?? [] });
   }
 
   if (!q && filter === 'all') {
@@ -130,13 +134,12 @@ export async function GET(request: NextRequest) {
   }
 
   const runSearch = async (withPriority: boolean) => {
+    const cols = withPriority
+      ? 'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick, verification_priority'
+      : 'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick';
     let query = supabaseAdmin
       .from('sensitive_userdata')
-      .select(
-        withPriority
-          ? 'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick, verification_priority'
-          : 'id, ffuid, ffname, name, username, avatarurl, bio, rank, is_bluetick, is_redtick',
-      )
+      .select(cols)
       .neq('id', auth.user.id);
 
     if (scopedIds !== null) {
@@ -155,9 +158,13 @@ export async function GET(request: NextRequest) {
     if (withPriority) {
       query = query.order('verification_priority', { ascending: false });
     }
-    return query
+    const res = await query
       .order('is_bluetick', { ascending: false })
       .range(offset, offset + limit - 1);
+    return {
+      data: (res.data ?? null) as unknown as Array<Record<string, unknown>> | null,
+      error: res.error,
+    };
   };
 
   let { data, error } = await runSearch(true);
