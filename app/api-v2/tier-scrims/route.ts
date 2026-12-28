@@ -754,11 +754,17 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: true, data: saved });
     }
 
-    // ── Withdraw Team (leader only, before scrim goes live/completed) ──
+    // ── Withdraw Team (any team member, before scrim goes live/completed) ──
     if (action === 'withdraw_team') {
       const scrimId = String(body.scrimId ?? '').trim();
       const teamId = String(body.teamId ?? '').trim();
-      const [{ data: scrim }, { data: team }] = await Promise.all([
+      if (!scrimId || !teamId) {
+        return NextResponse.json(
+          { error: 'scrimId and teamId are required.' },
+          { status: 400 },
+        );
+      }
+      const [scrimRes, teamRes, membersRes, regRes] = await Promise.all([
         supabaseAdmin
           .from('tier_scrims')
           .select('status, scheduled_at, registration_closes_at')
@@ -769,14 +775,37 @@ export async function POST(request: NextRequest) {
           .select('leader_id')
           .eq('id', teamId)
           .maybeSingle(),
+        supabaseAdmin
+          .from('finder_team_members')
+          .select('user_id')
+          .eq('team_id', teamId),
+        supabaseAdmin
+          .from('tier_scrim_registrations')
+          .select('id, status')
+          .eq('scrim_id', scrimId)
+          .eq('team_id', teamId)
+          .maybeSingle(),
       ]);
+      const scrim = scrimRes.data;
+      const team = teamRes.data;
+      const members = (membersRes.data ?? []) as Array<Record<string, unknown>>;
+      const reg = regRes.data;
       if (!scrim || !team) {
         return NextResponse.json({ error: 'Not found' }, { status: 404 });
       }
-      if (String(team.leader_id) !== userId) {
+      const isLeader = String(team.leader_id) === userId;
+      const isMember =
+        isLeader || members.some((m) => String(m.user_id) === userId);
+      if (!isMember) {
         return NextResponse.json(
-          { error: 'Only the team leader can withdraw.' },
+          { error: 'You must be a member of this team to withdraw it.' },
           { status: 403 },
+        );
+      }
+      if (!reg || reg.status !== 'registered') {
+        return NextResponse.json(
+          { error: 'This team is not registered for this scrim.' },
+          { status: 404 },
         );
       }
       if (scrim.status !== 'upcoming') {
@@ -803,11 +832,16 @@ export async function POST(request: NextRequest) {
           { status: 400 },
         );
       }
-      await supabaseAdmin
+      const { error: updErr } = await supabaseAdmin
         .from('tier_scrim_registrations')
         .update({ status: 'withdrawn', updated_at: new Date().toISOString() })
-        .eq('scrim_id', scrimId)
-        .eq('team_id', teamId);
+        .eq('id', String(reg.id));
+      if (updErr) {
+        return NextResponse.json(
+          { error: 'Could not withdraw team', message: updErr.message },
+          { status: 500 },
+        );
+      }
       return NextResponse.json({ ok: true });
     }
 
