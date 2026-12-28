@@ -141,6 +141,19 @@ function buildFcmMessage(
   target: { token: string } | { topic: string },
   payload: FcmPayload,
 ) {
+  const notifType = String(
+    payload.data?.notification_type ?? payload.data?.type ?? '',
+  ).toLowerCase();
+  const isCallSignal =
+    notifType === 'incoming_call' ||
+    notifType === 'incoming_group_call' ||
+    notifType === 'call_cancelled' ||
+    notifType === 'call_ended';
+  const callSessionId = String(
+    payload.data?.call_session_id ?? payload.data?.session_id ?? '',
+  ).trim();
+  const isHighPriority = payload.priority !== 'normal';
+
   const stringData = stringifyDataMap({
     ...(payload.data ?? {}),
     title: payload.title,
@@ -151,20 +164,39 @@ function buildFcmMessage(
       : {}),
   });
 
+  const androidConfig: Record<string, unknown> = {
+    priority: isHighPriority ? 'HIGH' : 'NORMAL',
+    // Prevent stale incoming calls from ringing minutes later when offline phones reconnect
+    ...(isCallSignal ? { ttl: '45s' } : {}),
+    ...(isCallSignal && callSessionId
+      ? { collapse_key: `call_${callSessionId}` }
+      : {}),
+  };
+
+  const apnsHeaders: Record<string, string> = {
+    'apns-priority': isHighPriority ? '10' : '5',
+    ...(isCallSignal
+      ? { 'apns-expiration': String(Math.floor(Date.now() / 1000) + 45) }
+      : {}),
+  };
+
   const message: Record<string, unknown> = {
     ...target,
     data: stringData,
-    android: {
-      priority: payload.priority === 'normal' ? 'NORMAL' : 'HIGH',
-    },
+    android: androidConfig,
     apns: {
+      headers: apnsHeaders,
       payload: {
         aps: {
-          alert: {
-            title: payload.title,
-            body: payload.body,
-          },
-          sound: 'default',
+          ...(payload.title || payload.body
+            ? {
+                alert: {
+                  title: payload.title,
+                  body: payload.body,
+                },
+                sound: 'default',
+              }
+            : { 'content-available': 1 }),
           'mutable-content': 1,
         },
       },

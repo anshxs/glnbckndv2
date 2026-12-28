@@ -138,6 +138,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       is_manual?: boolean;
     }> = [];
     let resolvedTeamNameFromTeam: string | null = null;
+    let resolvedTeamIdFromTeam: string | null = null;
     let joinedViaPersistentTeam = false;
 
     if (isSolo) {
@@ -316,6 +317,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       });
 
       resolvedTeamNameFromTeam = finderTeam.name;
+      resolvedTeamIdFromTeam = String(finderTeam.id);
       joinedViaPersistentTeam = true;
     }
 
@@ -380,6 +382,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
         metadata: {
           ...(body.metadata || {}),
           registration_mode: isSolo ? 'solo' : registrationMode,
+          ...(resolvedTeamIdFromTeam ? { team_id: resolvedTeamIdFromTeam } : {}),
         },
       })
       .select()

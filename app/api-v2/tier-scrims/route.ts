@@ -848,7 +848,17 @@ export async function POST(request: NextRequest) {
     // ── Send Message in Isolated Scrim Chat ──
     if (action === 'send_chat') {
       const scrimId = String(body.scrimId ?? '').trim();
-      const text = String(body.text ?? '').trim().slice(0, 1500);
+      const rawText = String(body.text ?? '').trim();
+      const text =
+        rawText.length > 1500
+          ? rawText.slice(
+              0,
+              rawText.charCodeAt(1499) >= 0xd800 &&
+                rawText.charCodeAt(1499) <= 0xdbff
+                ? 1499
+                : 1500,
+            )
+          : rawText;
       const messageType = String(body.messageType ?? 'text').trim();
       if (!scrimId || !text) {
         return NextResponse.json(
