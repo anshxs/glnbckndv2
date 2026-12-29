@@ -12,6 +12,36 @@ export const runtime = 'nodejs';
 
 const COSMETICS_CATALOG_CACHE_KEY = 'profile_cosmetics:catalog_rows';
 const COSMETICS_CATALOG_TTL_MS = 5 * 60_000;
+const OFFICIAL_GLENN_IDS_CACHE_KEY = 'profile_cosmetics:official_glenn_ids';
+
+/**
+ * Returns user IDs for the official `@glenn` account (plus optional comma-separated
+ * `OFFICIAL_GLENN_USER_IDS` env override). Cached for 5 minutes for zero DB overhead.
+ */
+async function getOfficialGlennUserIds(): Promise<Set<string>> {
+  const envIds = (process.env.OFFICIAL_GLENN_USER_IDS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const dbIds = await serverCache.getOrSet(
+    OFFICIAL_GLENN_IDS_CACHE_KEY,
+    COSMETICS_CATALOG_TTL_MS,
+    async () => {
+      const { data } = await supabaseAdmin
+        .from('sensitive_userdata')
+        .select('id, username')
+        .ilike('username', 'glenn')
+        .limit(5);
+      return (data ?? [])
+        .filter((r) => String(r.username ?? '').trim().toLowerCase() === 'glenn')
+        .map((r) => String(r.id))
+        .filter(Boolean);
+    },
+  );
+
+  return new Set([...envIds, ...dbIds]);
+}
 
 type CatalogRow = {
   id: string;
@@ -63,10 +93,14 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const ownedRes = await supabaseAdmin
-      .from('user_owned_cosmetics')
-      .select('cosmetic_id')
-      .eq('user_id', auth.user.id);
+    const [ownedRes, officialIds] = await Promise.all([
+      supabaseAdmin
+        .from('user_owned_cosmetics')
+        .select('cosmetic_id')
+        .eq('user_id', auth.user.id),
+      getOfficialGlennUserIds(),
+    ]);
+    const isOfficialGlenn = officialIds.has(auth.user.id);
 
     const frames = [];
     const themes = [];
@@ -86,9 +120,17 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const ownedIds = (ownedRes.data ?? [])
-      .map((r) => String(r.cosmetic_id))
-      .filter(Boolean);
+    const ownedSet = new Set(
+      (ownedRes.data ?? [])
+        .map((r) => String(r.cosmetic_id))
+        .filter(Boolean),
+    );
+    if (isOfficialGlenn) {
+      for (const row of catalogRows) {
+        if (row.id) ownedSet.add(String(row.id));
+      }
+    }
+    const ownedIds = Array.from(ownedSet);
 
     return NextResponse.json(
       { ok: true, data: { frames, themes, ownedIds } },
@@ -161,6 +203,8 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    const officialIds = await getOfficialGlennUserIds();
+
     const byUserId: Record<
       string,
       { avatarFrameId: string | null; profileThemeId: string | null }
@@ -168,14 +212,17 @@ export async function GET(request: NextRequest) {
     for (const row of data ?? []) {
       if (row.user_id) {
         const uid = String(row.user_id);
+        const isOfficial = officialIds.has(uid);
         const rawF = row.avatar_frame_id ? String(row.avatar_frame_id) : null;
         const rawT = row.profile_theme_id ? String(row.profile_theme_id) : null;
         const f =
-          rawF && (!paidIds.has(rawF) || ownedPairs.has(`${uid}:${rawF}`))
+          rawF &&
+          (isOfficial || !paidIds.has(rawF) || ownedPairs.has(`${uid}:${rawF}`))
             ? rawF
             : null;
         const t =
-          rawT && (!paidIds.has(rawT) || ownedPairs.has(`${uid}:${rawT}`))
+          rawT &&
+          (isOfficial || !paidIds.has(rawT) || ownedPairs.has(`${uid}:${rawT}`))
             ? rawT
             : null;
         byUserId[uid] = { avatarFrameId: f, profileThemeId: t };
@@ -216,38 +263,41 @@ export async function GET(request: NextRequest) {
     (x): x is string => Boolean(x),
   );
   if (checkSingle.length > 0) {
-    const [catRes, ownedRes] = await Promise.all([
-      supabaseAdmin
-        .from('profile_cosmetics_catalog')
-        .select('id, price_type, price_amount')
-        .in('id', checkSingle),
-      supabaseAdmin
-        .from('user_owned_cosmetics')
-        .select('cosmetic_id')
-        .eq('user_id', targetUserId)
-        .in('cosmetic_id', checkSingle),
-    ]);
-    const paidIds = new Set(
-      (catRes.data ?? [])
-        .filter((c) => c.price_type !== 'free' && Number(c.price_amount ?? 0) > 0)
-        .map((c) => String(c.id)),
-    );
-    const ownedIds = new Set(
-      (ownedRes.data ?? []).map((o) => String(o.cosmetic_id)),
-    );
-    if (
-      avatarFrameId &&
-      paidIds.has(avatarFrameId) &&
-      !ownedIds.has(avatarFrameId)
-    ) {
-      avatarFrameId = null;
-    }
-    if (
-      profileThemeId &&
-      paidIds.has(profileThemeId) &&
-      !ownedIds.has(profileThemeId)
-    ) {
-      profileThemeId = null;
+    const officialIds = await getOfficialGlennUserIds();
+    if (!officialIds.has(targetUserId)) {
+      const [catRes, ownedRes] = await Promise.all([
+        supabaseAdmin
+          .from('profile_cosmetics_catalog')
+          .select('id, price_type, price_amount')
+          .in('id', checkSingle),
+        supabaseAdmin
+          .from('user_owned_cosmetics')
+          .select('cosmetic_id')
+          .eq('user_id', targetUserId)
+          .in('cosmetic_id', checkSingle),
+      ]);
+      const paidIds = new Set(
+        (catRes.data ?? [])
+          .filter((c) => c.price_type !== 'free' && Number(c.price_amount ?? 0) > 0)
+          .map((c) => String(c.id)),
+      );
+      const ownedIds = new Set(
+        (ownedRes.data ?? []).map((o) => String(o.cosmetic_id)),
+      );
+      if (
+        avatarFrameId &&
+        paidIds.has(avatarFrameId) &&
+        !ownedIds.has(avatarFrameId)
+      ) {
+        avatarFrameId = null;
+      }
+      if (
+        profileThemeId &&
+        paidIds.has(profileThemeId) &&
+        !ownedIds.has(profileThemeId)
+      ) {
+        profileThemeId = null;
+      }
     }
   }
 
@@ -272,7 +322,7 @@ export async function POST(request: NextRequest) {
   const toCheck = [frameId, themeId].filter((x): x is string => Boolean(x));
 
   if (toCheck.length > 0) {
-    const [catRes, ownedRes] = await Promise.all([
+    const [catRes, ownedRes, officialIds] = await Promise.all([
       supabaseAdmin
         .from('profile_cosmetics_catalog')
         .select('id, kind, price_type, price_amount')
@@ -283,7 +333,9 @@ export async function POST(request: NextRequest) {
         .select('cosmetic_id')
         .eq('user_id', auth.user.id)
         .in('cosmetic_id', toCheck),
+      getOfficialGlennUserIds(),
     ]);
+    const isOfficialGlenn = officialIds.has(auth.user.id);
 
     if (catRes.error || ownedRes.error) {
       return NextResponse.json(
@@ -314,7 +366,7 @@ export async function POST(request: NextRequest) {
       }
       const isPaid =
         item.price_type !== 'free' && Number(item.price_amount ?? 0) > 0;
-      if (isPaid && !ownedSet.has(id)) {
+      if (isPaid && !isOfficialGlenn && !ownedSet.has(id)) {
         return NextResponse.json(
           {
             error: 'Cosmetic locked',
