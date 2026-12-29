@@ -10,9 +10,8 @@ import { supabaseAdmin } from '@/lib/supabase';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-const COSMETICS_CATALOG_CACHE_KEY = 'profile_cosmetics:catalog_rows';
-const COSMETICS_CATALOG_TTL_MS = 5 * 60_000;
 const OFFICIAL_GLENN_IDS_CACHE_KEY = 'profile_cosmetics:official_glenn_ids';
+const OFFICIAL_GLENN_IDS_TTL_MS = 5 * 60_000;
 
 /**
  * Returns user IDs for the official `@glenn` account (plus optional comma-separated
@@ -26,7 +25,7 @@ async function getOfficialGlennUserIds(): Promise<Set<string>> {
 
   const dbIds = await serverCache.getOrSet(
     OFFICIAL_GLENN_IDS_CACHE_KEY,
-    COSMETICS_CATALOG_TTL_MS,
+    OFFICIAL_GLENN_IDS_TTL_MS,
     async () => {
       const { data } = await supabaseAdmin
         .from('sensitive_userdata')
@@ -54,23 +53,17 @@ type CatalogRow = {
   sort_order: number | null;
 };
 
-async function getCachedCatalogRows(): Promise<CatalogRow[]> {
-  return serverCache.getOrSet(
-    COSMETICS_CATALOG_CACHE_KEY,
-    COSMETICS_CATALOG_TTL_MS,
-    async () => {
-      const { data, error } = await supabaseAdmin
-        .from('profile_cosmetics_catalog')
-        .select(
-          'id, kind, name, overlay_url, price_type, price_amount, play_product_id, sort_order',
-        )
-        .eq('is_active', true)
-        .order('sort_order', { ascending: true })
-        .order('created_at', { ascending: true });
-      if (error) throw error;
-      return (data ?? []) as CatalogRow[];
-    },
-  );
+async function getCatalogRows(): Promise<CatalogRow[]> {
+  const { data, error } = await supabaseAdmin
+    .from('profile_cosmetics_catalog')
+    .select(
+      'id, kind, name, overlay_url, price_type, price_amount, play_product_id, sort_order',
+    )
+    .eq('is_active', true)
+    .order('sort_order', { ascending: true })
+    .order('created_at', { ascending: true });
+  if (error) throw error;
+  return (data ?? []) as CatalogRow[];
 }
 
 export async function GET(request: NextRequest) {
@@ -82,7 +75,7 @@ export async function GET(request: NextRequest) {
   if (searchParams.get('catalog') === '1') {
     let catalogRows: CatalogRow[];
     try {
-      catalogRows = await getCachedCatalogRows();
+      catalogRows = await getCatalogRows();
     } catch (e) {
       return NextResponse.json(
         {
@@ -136,7 +129,7 @@ export async function GET(request: NextRequest) {
       { ok: true, data: { frames, themes, ownedIds } },
       {
         headers: {
-          'Cache-Control': 'private, max-age=60, stale-while-revalidate=300',
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
         },
       },
     );
@@ -181,7 +174,7 @@ export async function GET(request: NextRequest) {
     const paidIds = new Set<string>();
     const ownedPairs = new Set<string>();
     if (equippedIds.length > 0) {
-      const catalogRows = await getCachedCatalogRows().catch(() => [] as CatalogRow[]);
+      const catalogRows = await getCatalogRows().catch(() => [] as CatalogRow[]);
       for (const c of catalogRows) {
         if (
           equippedIds.includes(c.id) &&
