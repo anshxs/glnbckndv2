@@ -2,6 +2,13 @@ import crypto from 'node:crypto';
 
 export type VerificationTierId = 'essential' | 'plus' | 'max';
 export type BillingCycle = 'monthly' | 'yearly';
+export type SubscriptionDbStatus =
+  | 'active'
+  | 'grace'
+  | 'on_hold'
+  | 'paused'
+  | 'canceled'
+  | 'expired';
 
 export interface VerificationPlanSpec {
   id: VerificationTierId;
@@ -99,9 +106,27 @@ function base64Url(input: Buffer | string): string {
     .replace(/\//g, '_');
 }
 
+const globalForPlayAuth = globalThis as unknown as {
+  __glennPlayTokenCache?: { token: string; expiresAtMs: number; keyHash: string };
+};
+
 export async function getGooglePlayAccessToken(
   serviceAccountJson: string,
 ): Promise<string> {
+  const keyHash = crypto
+    .createHash('sha256')
+    .update(serviceAccountJson)
+    .digest('hex')
+    .slice(0, 16);
+  const cached = globalForPlayAuth.__glennPlayTokenCache;
+  if (
+    cached &&
+    cached.keyHash === keyHash &&
+    cached.expiresAtMs - 5 * 60 * 1000 > Date.now()
+  ) {
+    return cached.token;
+  }
+
   const creds = JSON.parse(serviceAccountJson) as {
     client_email: string;
     private_key: string;
@@ -133,32 +158,69 @@ export async function getGooglePlayAccessToken(
         grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
         assertion,
       }),
+      signal: AbortSignal.timeout(12000),
     },
   );
   if (!tokenRes.ok) {
-    throw new Error(`Google OAuth failed (${tokenRes.status})`);
+    throw new Error(`Google OAuth failed (HTTP ${tokenRes.status})`);
   }
-  const tokenJson = (await tokenRes.json()) as { access_token?: string };
+  const tokenJson = (await tokenRes.json()) as {
+    access_token?: string;
+    expires_in?: number;
+  };
   if (!tokenJson.access_token) {
     throw new Error('Missing Google OAuth access_token');
   }
+  const ttlMs = ((tokenJson.expires_in ?? 3600) * 1000);
+  globalForPlayAuth.__glennPlayTokenCache = {
+    token: tokenJson.access_token,
+    expiresAtMs: Date.now() + ttlMs,
+    keyHash,
+  };
   return tokenJson.access_token;
+}
+
+export interface PlaySubscriptionLineItem {
+  productId?: string;
+  expiryTime?: string;
+  autoRenewingPlan?: {
+    autoRenewEnabled?: boolean;
+  };
+  offerDetails?: {
+    basePlanId?: string;
+    offerId?: string;
+  };
 }
 
 export interface PlaySubscriptionV2Response {
   subscriptionState?: string;
   acknowledgementState?: string;
   latestOrderId?: string;
+  linkedPurchaseToken?: string;
+  testPurchase?: Record<string, unknown>;
   externalAccountIdentifiers?: {
     obfuscatedExternalAccountId?: string;
   };
-  lineItems?: Array<{
-    productId?: string;
-    expiryTime?: string;
-    autoRenewingPlan?: {
-      autoRenewEnabled?: boolean;
-    };
-  }>;
+  canceledStateContext?: {
+    userInitiatedCancellation?: { cancelTime?: string };
+    systemInitiatedCancellation?: Record<string, unknown>;
+    developerInitiatedCancellation?: Record<string, unknown>;
+    replacementCancellation?: Record<string, unknown>;
+  };
+  pausedStateContext?: {
+    autoResumeTime?: string;
+  };
+  lineItems?: PlaySubscriptionLineItem[];
+}
+
+export class PlayApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+    this.name = 'PlayApiError';
+  }
 }
 
 export async function fetchPlaySubscriptionV2(args: {
@@ -172,9 +234,14 @@ export async function fetchPlaySubscriptionV2(args: {
 
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${args.accessToken}` },
+    signal: AbortSignal.timeout(12000),
   });
   if (!res.ok) {
-    throw new Error(`Google Play subscription check failed (HTTP ${res.status})`);
+    const errText = await res.text().catch(() => '');
+    throw new PlayApiError(
+      `Google Play subscription check failed (HTTP ${res.status})${errText ? `: ${errText.slice(0, 180)}` : ''}`,
+      res.status,
+    );
   }
   return (await res.json()) as PlaySubscriptionV2Response;
 }
@@ -191,12 +258,59 @@ export async function acknowledgePlaySubscription(args: {
     args.productId,
   )}/tokens/${encodeURIComponent(args.purchaseToken)}:acknowledge`;
 
-  await fetch(url, {
+  const res = await fetch(url, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${args.accessToken}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({}),
-  }).catch(() => {});
+    signal: AbortSignal.timeout(12000),
+  });
+
+  if (res.ok || res.status === 204) return;
+
+  const text = await res.text().catch(() => '');
+  // Treat already-acknowledged as success so retries stay idempotent.
+  if (text.toLowerCase().includes('already acknowledged')) {
+    return;
+  }
+  throw new PlayApiError(
+    `Google Play acknowledgement failed (HTTP ${res.status})${text ? `: ${text.slice(0, 180)}` : ''}`,
+    res.status,
+  );
+}
+
+export function mapPlayStateToDbStatus(playState: string): SubscriptionDbStatus {
+  switch (playState) {
+    case 'SUBSCRIPTION_STATE_ACTIVE':
+      return 'active';
+    case 'SUBSCRIPTION_STATE_IN_GRACE_PERIOD':
+      return 'grace';
+    case 'SUBSCRIPTION_STATE_ON_HOLD':
+      return 'on_hold';
+    case 'SUBSCRIPTION_STATE_PAUSED':
+      return 'paused';
+    case 'SUBSCRIPTION_STATE_CANCELED':
+      return 'canceled';
+    default:
+      return 'expired';
+  }
+}
+
+export function pickAuthoritativeLineItem(
+  playData: PlaySubscriptionV2Response,
+): PlaySubscriptionLineItem | null {
+  const items = playData.lineItems ?? [];
+  if (items.length === 0) return null;
+  // Prefer the line item with the latest expiryTime belonging to a known plan.
+  const known = items.filter(
+    (li) => li.productId && resolvePlanByProductId(li.productId) !== null,
+  );
+  const candidates = known.length > 0 ? known : items;
+  return candidates.reduce((best, cur) => {
+    const bestMs = best.expiryTime ? new Date(best.expiryTime).getTime() : 0;
+    const curMs = cur.expiryTime ? new Date(cur.expiryTime).getTime() : 0;
+    return curMs >= bestMs ? cur : best;
+  });
 }

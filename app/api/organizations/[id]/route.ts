@@ -259,6 +259,11 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
       .from('organization_posts')
       .delete()
       .eq('organization_id', id),
+    supabaseAdmin
+      .from('user_subscription_verified_entities')
+      .delete()
+      .eq('entity_type', 'org')
+      .eq('entity_id', id),
   ]);
 
   const { error: deleteErr } = await supabaseAdmin

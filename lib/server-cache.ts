@@ -60,6 +60,14 @@ class MemoryTtlCache {
     this.store.delete(key);
   }
 
+  invalidatePrefix(prefix: string): void {
+    for (const key of this.store.keys()) {
+      if (key.startsWith(prefix)) {
+        this.store.delete(key);
+      }
+    }
+  }
+
   /**
    * Deduplicates concurrent misses so thundering herds only hit Supabase once.
    */

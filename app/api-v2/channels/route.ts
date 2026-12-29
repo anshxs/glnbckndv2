@@ -879,10 +879,31 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Select a different user.' }, { status: 400 });
       }
 
+      // Revoke subscription-granted verification badge on ownership transfer
+      const { data: subEntity } = await supabaseAdmin
+        .from('user_subscription_verified_entities')
+        .select('user_id, granted_by_sub')
+        .eq('entity_type', 'channel')
+        .eq('entity_id', channelId)
+        .maybeSingle();
+
       await supabaseAdmin
         .from('channels')
-        .update({ owner_id: targetUserId, updated_at: new Date().toISOString() })
+        .update({
+          owner_id: targetUserId,
+          ...(subEntity?.granted_by_sub === true ? { is_verified: false } : {}),
+          updated_at: new Date().toISOString(),
+        })
         .eq('id', channelId);
+
+      if (subEntity) {
+        await supabaseAdmin
+          .from('user_subscription_verified_entities')
+          .delete()
+          .eq('entity_type', 'channel')
+          .eq('entity_id', channelId);
+        serverCache.invalidate('channels:discover_public_v2');
+      }
 
       await supabaseAdmin.from('channel_members').upsert(
         {
@@ -970,8 +991,15 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      await supabaseAdmin.from('channel_messages').delete().eq('channel_id', channelId);
-      await supabaseAdmin.from('channel_members').delete().eq('channel_id', channelId);
+      await Promise.all([
+        supabaseAdmin.from('channel_messages').delete().eq('channel_id', channelId),
+        supabaseAdmin.from('channel_members').delete().eq('channel_id', channelId),
+        supabaseAdmin
+          .from('user_subscription_verified_entities')
+          .delete()
+          .eq('entity_type', 'channel')
+          .eq('entity_id', channelId),
+      ]);
 
       const { error: deleteErr } = await supabaseAdmin
         .from('channels')
