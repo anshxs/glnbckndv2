@@ -2,7 +2,10 @@ import { NextRequest } from 'next/server';
 import { requireAuth } from '@/lib/auth';
 import { jsonSuccess, jsonError, jsonUnauthorized } from '@/lib/api-response';
 import { generateR2PlaybackUrl } from '@/lib/r2';
-import { isSupabaseStorageUrl } from '@/lib/r2-utils';
+import {
+  isSupabaseStorageUrl,
+  resolveVideoPlaybackUrl,
+} from '@/lib/r2-utils';
 import { supabaseAdmin } from '@/lib/supabase';
 
 /**
@@ -44,18 +47,7 @@ export async function GET(req: NextRequest) {
     }
 
     const rawUrl = video.video_url || '';
-    const r2PublicBase = (
-      process.env.R2_PUBLIC_BASE_URL ||
-      process.env.R2_CUSTOM_DOMAIN ||
-      ''
-    )
-      .trim()
-      .replace(/\/+$/, '');
-
-    if (
-      isSupabaseStorageUrl(rawUrl) ||
-      (r2PublicBase && rawUrl.startsWith(r2PublicBase))
-    ) {
+    if (isSupabaseStorageUrl(rawUrl)) {
       return jsonSuccess({
         playbackUrl: rawUrl,
         expiresInSeconds: 21600,
@@ -63,23 +55,24 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    if (rawUrl.startsWith('r2://')) {
-      objectKey = rawUrl.replace('r2://', '').split('?')[0];
-    } else if (rawUrl.includes('/sparks/')) {
-      objectKey = 'sparks/' + rawUrl.split('/sparks/')[1].split('?')[0];
-    } else if (rawUrl.startsWith('sparks/')) {
-      objectKey = rawUrl.split('?')[0];
-    } else if (rawUrl.includes('.r2.cloudflarestorage.com/')) {
-      const parts = rawUrl.split('.r2.cloudflarestorage.com/')[1].split('?')[0];
-      objectKey = parts.includes('/') ? parts.substring(parts.indexOf('/') + 1) : parts;
-    } else {
-      // Direct external URL fallback (e.g. legacy CDN or direct http link)
+    const resolvedUrl = await resolveVideoPlaybackUrl(rawUrl);
+    if (resolvedUrl && resolvedUrl !== rawUrl) {
+      return jsonSuccess({
+        playbackUrl: resolvedUrl,
+        expiresInSeconds: 21600,
+        isSigned: resolvedUrl.includes('X-Amz-Signature'),
+      });
+    }
+
+    if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
       return jsonSuccess({
         playbackUrl: rawUrl,
         expiresInSeconds: 21600,
-        isSigned: false,
+        isSigned: rawUrl.includes('X-Amz-Signature'),
       });
     }
+
+    objectKey = rawUrl.replace(/^r2:\/\//, '').split('?')[0];
   }
 
   if (!objectKey) {
@@ -87,15 +80,15 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const signedUrl = await generateR2PlaybackUrl({
+    const resolvedUrl = await generateR2PlaybackUrl({
       key: objectKey,
       expiresIn: 21600, // 6 hours
     });
 
     return jsonSuccess({
-      playbackUrl: signedUrl,
+      playbackUrl: resolvedUrl,
       expiresInSeconds: 21600,
-      isSigned: true,
+      isSigned: resolvedUrl.includes('X-Amz-Signature'),
     });
   } catch (err: any) {
     console.error('[R2 Playback Sign Error]:', err);

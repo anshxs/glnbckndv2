@@ -1,4 +1,4 @@
-import { generateR2PlaybackUrl } from './r2';
+import { generateR2PlaybackUrl, getR2PublicUrl, r2PublicBaseUrl } from './r2';
 
 export function isSupabaseStorageUrl(rawUrl: string): boolean {
   if (!rawUrl) return false;
@@ -39,15 +39,11 @@ export async function resolveVideoPlaybackUrl(rawUrl: string): Promise<string> {
     return rawUrl;
   }
 
-  // Already a permanent R2 public custom-domain URL
-  const envBase = (
-    process.env.R2_PUBLIC_BASE_URL ||
-    process.env.R2_CUSTOM_DOMAIN ||
-    ''
-  )
-    .trim()
-    .replace(/\/+$/, '');
-  if (envBase && rawUrl.startsWith(envBase)) {
+  // Already a permanent R2 public custom-domain URL (strict origin/path boundary)
+  if (
+    r2PublicBaseUrl &&
+    (rawUrl === r2PublicBaseUrl || rawUrl.startsWith(`${r2PublicBaseUrl}/`))
+  ) {
     return rawUrl;
   }
 

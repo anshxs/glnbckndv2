@@ -4,6 +4,7 @@ import {
   blockApiV2IfMaintenance,
   requireApiV2Auth,
 } from '@/lib/api-v2-guards';
+import { resolveVideoPlaybackUrl } from '@/lib/r2-utils';
 import { supabaseAdmin } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
@@ -70,15 +71,20 @@ export async function GET(request: NextRequest) {
   }
 
   const videosById: Record<string, Record<string, unknown>> = {};
-  for (const v of videos ?? []) {
-    if (v.id) {
+  await Promise.all(
+    (videos ?? []).map(async (v) => {
+      if (!v.id) return;
       const cid = v.creator_id?.toString();
+      const resolvedUrl = v.video_url
+        ? await resolveVideoPlaybackUrl(String(v.video_url))
+        : '';
       videosById[String(v.id)] = {
         ...v,
+        video_url: resolvedUrl,
         creator: cid ? (creatorsById[cid] ?? null) : null,
       };
-    }
-  }
+    }),
+  );
 
   const ordered = videoIds
     .map((id) => videosById[id])

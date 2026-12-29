@@ -3,7 +3,7 @@ import { supabaseAdmin } from '@/lib/supabase';
 import { requireAuth } from '@/lib/auth';
 import { jsonSuccess, jsonError, jsonUnauthorized } from '@/lib/api-response';
 import { enrichVideoRecords } from '@/lib/algorithm';
-import { deleteR2Object } from '@/lib/r2';
+import { deleteR2Object, r2PublicBaseUrl } from '@/lib/r2';
 import {
   extractSupabaseStorageInfo,
   isSupabaseStorageUrl,
@@ -98,10 +98,16 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
           });
       }
     } else {
-      let r2Key = video.video_url;
-      if (r2Key.includes('sparks/')) {
-        const idx = r2Key.indexOf('sparks/');
-        r2Key = r2Key.substring(idx).split('?')[0];
+      let r2Key = video.video_url.split('?')[0];
+      if (r2Key.startsWith('r2://')) {
+        r2Key = r2Key.replace('r2://', '');
+      } else if (r2PublicBaseUrl && r2Key.startsWith(`${r2PublicBaseUrl}/`)) {
+        r2Key = r2Key.slice(r2PublicBaseUrl.length + 1);
+      } else if (r2Key.includes('sparks/')) {
+        r2Key = r2Key.substring(r2Key.indexOf('sparks/'));
+      } else if (r2Key.includes('.r2.cloudflarestorage.com/')) {
+        const parts = r2Key.split('.r2.cloudflarestorage.com/')[1];
+        r2Key = parts.includes('/') ? parts.substring(parts.indexOf('/') + 1) : parts;
       }
       deleteR2Object({ key: r2Key }).catch((e) => {
         console.error('[Delete Spark R2 Error]:', e);

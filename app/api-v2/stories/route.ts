@@ -5,6 +5,7 @@ import {
   readJsonBody,
   requireApiV2Auth,
 } from '@/lib/api-v2-guards';
+import { resolveVideoPlaybackUrl } from '@/lib/r2-utils';
 import {
   createUserSupabaseClient,
   extractBearerToken,
@@ -366,15 +367,20 @@ export async function POST(request: NextRequest) {
     }
 
     const sparksById: Record<string, unknown> = {};
-    for (const s of sparksRes.data ?? []) {
-      if (s.id) {
+    await Promise.all(
+      (sparksRes.data ?? []).map(async (s) => {
+        if (!s.id) return;
+        const resolvedUrl = s.video_url
+          ? await resolveVideoPlaybackUrl(String(s.video_url))
+          : '';
         sparksById[String(s.id)] = {
           ...s,
+          video_url: resolvedUrl,
           user_id: s.creator_id ?? null,
         };
         if (s.creator_id) userIds.add(String(s.creator_id));
-      }
-    }
+      }),
+    );
 
     const usersById: Record<string, unknown> = {};
     const userList = Array.from(userIds);

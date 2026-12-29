@@ -83,13 +83,16 @@ export async function POST(req: NextRequest) {
         contentLength: fileSize,
       });
       const fallbackEndpoint = `https://${process.env.R2_ACCOUNT_ID || 'account'}.r2.cloudflarestorage.com/${process.env.R2_BUCKET_NAME || 'glenn-sparks'}/${key}`;
-      const publicUrl = getR2PublicUrl(key) || fallbackEndpoint;
+      const cdnUrl = getR2PublicUrl(key);
+      const recordUrl = cdnUrl || fallbackEndpoint;
 
       return jsonSuccess({
         key,
+        r2Uri: `r2://${key}`,
         uploadUrl,
-        publicUrl,
-        publicEndpointUrl: publicUrl,
+        publicUrl: recordUrl,
+        publicEndpointUrl: recordUrl,
+        isPublicCdn: Boolean(cdnUrl),
         storageProvider: 'r2',
         expiresInSeconds: 900,
         compressionThresholdBytes: VIDEO_COMPRESSION_THRESHOLD_BYTES,

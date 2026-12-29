@@ -3,6 +3,7 @@ import { supabaseAdmin } from '@/lib/supabase';
 import { requireAuth, getAuthenticatedUser } from '@/lib/auth';
 import { jsonSuccess, jsonError, jsonUnauthorized } from '@/lib/api-response';
 import { extractHashtags, enrichVideoRecords } from '@/lib/algorithm';
+import { getR2PublicUrl } from '@/lib/r2';
 import { CreateSparkVideoInput } from '@/lib/types';
 
 /**
@@ -34,11 +35,16 @@ export async function POST(req: NextRequest) {
   // Extract r2 key if passed
   const r2Key: string | null = typeof body.key === 'string' && body.key.trim().length > 0 ? body.key.trim() : null;
 
-  // If client passes an R2 key or key field, resolve to full storage endpoint URL
+  // If client passes an R2 key or key field, prefer public CDN URL when configured
   if (!video_url && r2Key) {
-    const r2Account = process.env.R2_ACCOUNT_ID || 'account';
-    const r2Bucket = process.env.R2_BUCKET_NAME || 'glenn-sparks';
-    video_url = `https://${r2Account}.r2.cloudflarestorage.com/${r2Bucket}/${r2Key}`;
+    const r2Public = getR2PublicUrl(r2Key);
+    if (r2Public) {
+      video_url = r2Public;
+    } else {
+      const r2Account = process.env.R2_ACCOUNT_ID || 'account';
+      const r2Bucket = process.env.R2_BUCKET_NAME || 'glenn-sparks';
+      video_url = `https://${r2Account}.r2.cloudflarestorage.com/${r2Bucket}/${r2Key}`;
+    }
   }
   const thumbnail_url: string | null =
     typeof body.thumbnail_url === 'string' && body.thumbnail_url.trim().length > 0

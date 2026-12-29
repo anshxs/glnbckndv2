@@ -24,6 +24,7 @@ export const r2Client = new S3Client({
 });
 
 export const r2BucketName = R2_BUCKET_NAME;
+export const r2PublicBaseUrl = R2_PUBLIC_BASE_URL;
 
 /**
  * Returns a permanent edge-cached public CDN URL when R2_PUBLIC_BASE_URL
