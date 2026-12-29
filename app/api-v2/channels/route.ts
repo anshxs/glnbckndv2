@@ -18,11 +18,22 @@ function generateInviteCode(): string {
   return crypto.randomBytes(5).toString('base64url').replace(/[-_]/g, 'x').slice(0, 8);
 }
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
 function extractInviteCode(raw: string): string {
   const s = raw.trim();
   if (!s) return '';
-  const match = s.match(/channel\/([A-Za-z0-9_-]+)/i);
-  if (match && match[1]) return match[1].trim();
+  // Match /channel/<code>, /channels/<code>, glenn://channel/<code>, glenn://channels/<code>
+  const pathMatch = s.match(/channels?\/([A-Za-z0-9_-]+)/i);
+  if (pathMatch && pathMatch[1]) return pathMatch[1].trim();
+  // Match ?code=<code> or ?id=<code>
+  const queryMatch = s.match(/[?&](?:code|id)=([A-Za-z0-9_-]+)/i);
+  if (queryMatch && queryMatch[1]) return queryMatch[1].trim();
   return s.replace(/[^A-Za-z0-9_-]/g, '');
 }
 
@@ -136,11 +147,25 @@ export async function GET(request: NextRequest) {
       if (!code) {
         return NextResponse.json({ error: 'Invite code required.' }, { status: 400 });
       }
-      const { data: ch } = await supabaseAdmin
+      let { data: ch, error: chErr } = await supabaseAdmin
         .from('channels')
         .select('*')
-        .ilike('invite_code', code)
+        .ilike('invite_code', escapeLikePattern(code))
         .maybeSingle();
+      if (chErr) {
+        console.error('[channels] resolve_link invite_code error:', chErr.message);
+      }
+      if (!ch && UUID_REGEX.test(code)) {
+        const byId = await supabaseAdmin
+          .from('channels')
+          .select('*')
+          .eq('id', code)
+          .maybeSingle();
+        if (byId.error) {
+          console.error('[channels] resolve_link id error:', byId.error.message);
+        }
+        ch = byId.data;
+      }
       if (!ch) {
         return NextResponse.json({ error: 'Channel not found.' }, { status: 404 });
       }
@@ -554,11 +579,19 @@ export async function POST(request: NextRequest) {
         if (!code) {
           return NextResponse.json({ error: 'Invite code required.' }, { status: 400 });
         }
-        const { data: ch } = await supabaseAdmin
+        let { data: ch } = await supabaseAdmin
           .from('channels')
           .select('id')
-          .ilike('invite_code', code)
+          .ilike('invite_code', escapeLikePattern(code))
           .maybeSingle();
+        if (!ch && UUID_REGEX.test(code)) {
+          const byId = await supabaseAdmin
+            .from('channels')
+            .select('id')
+            .eq('id', code)
+            .maybeSingle();
+          ch = byId.data;
+        }
         if (!ch) {
           return NextResponse.json(
             { error: 'Invalid or expired channel link.' },
