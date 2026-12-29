@@ -22,9 +22,9 @@ const DEFAULT_SUPABASE_SPARKS_BUCKET =
  * POST /api-v3/sparks/upload/request-url
  *
  * Versioned upload ticket endpoint so legacy apps on /api/sparks/* keep working
- * untouched on R2. Defaults to Supabase Storage (`SPARKS_V3_STORAGE=supabase`)
- * and can be switched to zero-egress Cloudflare R2 anytime by setting
- * `SPARKS_V3_STORAGE=r2` in Vercel env vars (zero app update required).
+ * untouched. Defaults to zero-egress Cloudflare R2 (`SPARKS_V3_STORAGE=r2`)
+ * with permanent public CDN URLs when `R2_PUBLIC_BASE_URL` is configured.
+ * Can still be switched to Supabase Storage via `SPARKS_V3_STORAGE=supabase`.
  */
 export async function POST(req: NextRequest) {
   let authUser;
@@ -68,7 +68,7 @@ export async function POST(req: NextRequest) {
   else if (contentType.includes('quicktime')) ext = 'mov';
 
   const provider = (
-    process.env.SPARKS_V3_STORAGE || 'supabase'
+    process.env.SPARKS_V3_STORAGE || 'r2'
   )
     .trim()
     .toLowerCase();
