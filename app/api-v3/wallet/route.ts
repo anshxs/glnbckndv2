@@ -37,89 +37,93 @@ export async function GET(request: NextRequest) {
     : 30;
 
   try {
-    const [walletRes, txRes, ownedRes, sharedCatalog] = await Promise.all([
-      supabaseAdmin
-        .from('wallets')
-        .select('*')
-        .eq('user_id', userId)
-        .maybeSingle(),
-      supabaseAdmin
-        .from('transactions')
-        .select('*')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false })
-        .limit(txLimit),
-      supabaseAdmin
-        .from('user_owned_cosmetics')
-        .select('cosmetic_id')
-        .eq('user_id', userId),
-      serverCache.getOrSetStale('wallet:shared_catalog_v1', 60_000, 10 * 60_000, async () => {
-        const [productsRes, giftCardsRes, catalogRes] = await Promise.all([
-          supabaseAdmin
-            .from('products')
-            .select(
-              'id, name, description, category, images, mrp, selling_price, stock, is_active, requires_customization, customization_label, splash_color',
-            )
-            .eq('is_active', true)
-            .order('category')
-            .order('created_at', { ascending: false }),
-          supabaseAdmin
-            .from('play_gift_card_codes')
-            .select('amount')
-            .eq('is_used', false),
-          supabaseAdmin
-            .from('profile_cosmetics_catalog')
-            .select(
-              'id, kind, name, overlay_url, price_type, price_amount, play_product_id, sort_order',
-            )
-            .eq('is_active', true)
-            .order('sort_order', { ascending: true })
-            .order('created_at', { ascending: true }),
-        ]);
+    const [walletRes, txRes, ownedRes, catalogRes, sharedCatalog] =
+      await Promise.all([
+        supabaseAdmin
+          .from('wallets')
+          .select('*')
+          .eq('user_id', userId)
+          .maybeSingle(),
+        supabaseAdmin
+          .from('transactions')
+          .select('*')
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false })
+          .limit(txLimit),
+        supabaseAdmin
+          .from('user_owned_cosmetics')
+          .select('cosmetic_id')
+          .eq('user_id', userId),
+        supabaseAdmin
+          .from('profile_cosmetics_catalog')
+          .select(
+            'id, kind, name, overlay_url, price_type, price_amount, play_product_id, sort_order',
+          )
+          .eq('is_active', true)
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true }),
+        serverCache.getOrSetStale(
+          'wallet:shared_catalog_v2',
+          60_000,
+          10 * 60_000,
+          async () => {
+            const [productsRes, giftCardsRes] = await Promise.all([
+              supabaseAdmin
+                .from('products')
+                .select(
+                  'id, name, description, category, images, mrp, selling_price, stock, is_active, requires_customization, customization_label, splash_color',
+                )
+                .eq('is_active', true)
+                .order('category')
+                .order('created_at', { ascending: false }),
+              supabaseAdmin
+                .from('play_gift_card_codes')
+                .select('amount')
+                .eq('is_used', false),
+            ]);
 
-        const giftCardStocks: Record<string, number> = {};
-        if (!giftCardsRes.error) {
-          for (const row of giftCardsRes.data ?? []) {
-            const amt = Number(row.amount ?? 0);
-            if (Number.isInteger(amt) && amt > 0) {
-              giftCardStocks[String(amt)] =
-                (giftCardStocks[String(amt)] ?? 0) + 1;
+            const giftCardStocks: Record<string, number> = {};
+            if (!giftCardsRes.error) {
+              for (const row of giftCardsRes.data ?? []) {
+                const amt = Number(row.amount ?? 0);
+                if (Number.isInteger(amt) && amt > 0) {
+                  giftCardStocks[String(amt)] =
+                    (giftCardStocks[String(amt)] ?? 0) + 1;
+                }
+              }
             }
-          }
-        }
 
-        const frames: CosmeticCatalogItem[] = [];
-        const themes: CosmeticCatalogItem[] = [];
-        if (!catalogRes.error) {
-          for (const row of catalogRes.data ?? []) {
-            const item: CosmeticCatalogItem = {
-              id: String(row.id),
-              name: String(row.name),
-              overlayUrl: row.overlay_url ? String(row.overlay_url) : null,
-              priceType: row.price_type ? String(row.price_type) : 'free',
-              priceAmount: Number(row.price_amount ?? 0) || 0,
-              playProductId: row.play_product_id
-                ? String(row.play_product_id)
-                : null,
+            return {
+              productsRes,
+              giftCardStocks,
             };
-            if (row.kind === 'theme') {
-              themes.push(item);
-            } else if (row.kind === 'frame') {
-              frames.push(item);
-            }
-          }
-        }
+          },
+        ),
+      ]);
 
-        return {
-          productsRes,
-          giftCardStocks,
-          frames,
-          themes,
+    const { productsRes, giftCardStocks } = sharedCatalog;
+
+    const frames: CosmeticCatalogItem[] = [];
+    const themes: CosmeticCatalogItem[] = [];
+    if (!catalogRes.error) {
+      for (const row of catalogRes.data ?? []) {
+        const item: CosmeticCatalogItem = {
+          id: String(row.id),
+          name: String(row.name),
+          overlayUrl: row.overlay_url ? String(row.overlay_url) : null,
+          priceType: row.price_type ? String(row.price_type) : 'free',
+          priceAmount: Number(row.price_amount ?? 0) || 0,
+          playProductId: row.play_product_id
+            ? String(row.play_product_id)
+            : null,
         };
-      }),
-    ]);
-
-    const { productsRes, giftCardStocks, frames, themes } = sharedCatalog;
+        if (row.kind === 'theme') {
+          themes.push(item);
+        } else if (row.kind === 'frame') {
+          frames.push(item);
+        }
+      }
+    }
 
     const ownedIds = ownedRes.error
       ? []
@@ -141,7 +145,7 @@ export async function GET(request: NextRequest) {
       },
       {
         headers: {
-          'Cache-Control': 'private, max-age=10, stale-while-revalidate=20',
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
         },
       },
     );
