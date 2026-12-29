@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { requireAuth } from '@/lib/auth';
 import { jsonSuccess, jsonError, jsonUnauthorized } from '@/lib/api-response';
 import { generateR2PlaybackUrl } from '@/lib/r2';
+import { isSupabaseStorageUrl } from '@/lib/r2-utils';
 import { supabaseAdmin } from '@/lib/supabase';
 
 /**
@@ -43,6 +44,25 @@ export async function GET(req: NextRequest) {
     }
 
     const rawUrl = video.video_url || '';
+    const r2PublicBase = (
+      process.env.R2_PUBLIC_BASE_URL ||
+      process.env.R2_CUSTOM_DOMAIN ||
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
+
+    if (
+      isSupabaseStorageUrl(rawUrl) ||
+      (r2PublicBase && rawUrl.startsWith(r2PublicBase))
+    ) {
+      return jsonSuccess({
+        playbackUrl: rawUrl,
+        expiresInSeconds: 21600,
+        isSigned: false,
+      });
+    }
+
     if (rawUrl.startsWith('r2://')) {
       objectKey = rawUrl.replace('r2://', '').split('?')[0];
     } else if (rawUrl.includes('/sparks/')) {

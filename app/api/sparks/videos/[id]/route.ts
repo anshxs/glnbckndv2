@@ -4,6 +4,10 @@ import { requireAuth } from '@/lib/auth';
 import { jsonSuccess, jsonError, jsonUnauthorized } from '@/lib/api-response';
 import { enrichVideoRecords } from '@/lib/algorithm';
 import { deleteR2Object } from '@/lib/r2';
+import {
+  extractSupabaseStorageInfo,
+  isSupabaseStorageUrl,
+} from '@/lib/r2-utils';
 
 /**
  * GET /api/sparks/videos/[id]
@@ -81,16 +85,28 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
     return jsonError('Failed to delete video.', 500, delErr.message);
   }
 
-  // Attempt to delete video file from R2 storage if stored there
+  // Delete video file from whichever storage provider holds it (Supabase Storage or R2)
   if (video.video_url) {
-    let r2Key = video.video_url;
-    if (r2Key.includes('sparks/')) {
-      const idx = r2Key.indexOf('sparks/');
-      r2Key = r2Key.substring(idx).split('?')[0];
+    if (isSupabaseStorageUrl(video.video_url)) {
+      const info = extractSupabaseStorageInfo(video.video_url);
+      if (info) {
+        supabaseAdmin.storage
+          .from(info.bucket)
+          .remove([info.objectPath])
+          .catch((e) => {
+            console.error('[Delete Spark Supabase Storage Error]:', e);
+          });
+      }
+    } else {
+      let r2Key = video.video_url;
+      if (r2Key.includes('sparks/')) {
+        const idx = r2Key.indexOf('sparks/');
+        r2Key = r2Key.substring(idx).split('?')[0];
+      }
+      deleteR2Object({ key: r2Key }).catch((e) => {
+        console.error('[Delete Spark R2 Error]:', e);
+      });
     }
-    deleteR2Object({ key: r2Key }).catch((e) => {
-      console.error('[Delete Spark R2 Error]:', e);
-    });
   }
 
   return jsonSuccess({ message: 'Video deleted successfully', id });

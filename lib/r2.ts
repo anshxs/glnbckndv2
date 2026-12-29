@@ -5,6 +5,13 @@ const R2_ACCOUNT_ID = process.env.R2_ACCOUNT_ID || '';
 const R2_ACCESS_KEY_ID = process.env.R2_ACCESS_KEY_ID || '';
 const R2_SECRET_ACCESS_KEY = process.env.R2_SECRET_ACCESS_KEY || '';
 const R2_BUCKET_NAME = process.env.R2_BUCKET_NAME || 'glenn-sparks';
+const R2_PUBLIC_BASE_URL = (
+  process.env.R2_PUBLIC_BASE_URL ||
+  process.env.R2_CUSTOM_DOMAIN ||
+  ''
+)
+  .trim()
+  .replace(/\/+$/, '');
 
 // Initialize S3 client for Cloudflare R2
 export const r2Client = new S3Client({
@@ -17,6 +24,16 @@ export const r2Client = new S3Client({
 });
 
 export const r2BucketName = R2_BUCKET_NAME;
+
+/**
+ * Returns a permanent edge-cached public CDN URL when R2_PUBLIC_BASE_URL
+ * (e.g. https://media.glennesports.app) is configured, else null.
+ */
+export function getR2PublicUrl(key: string): string | null {
+  if (!R2_PUBLIC_BASE_URL || !key) return null;
+  const cleanKey = key.replace(/^\/+/, '');
+  return `${R2_PUBLIC_BASE_URL}/${cleanKey}`;
+}
 
 /**
  * Generate a pre-signed PUT URL for uploading video directly to Cloudflare R2.
@@ -53,6 +70,9 @@ export async function generateR2PlaybackUrl({
   key: string;
   expiresIn?: number;
 }): Promise<string> {
+  const publicUrl = getR2PublicUrl(key);
+  if (publicUrl) return publicUrl;
+
   const command = new GetObjectCommand({
     Bucket: r2BucketName,
     Key: key,
