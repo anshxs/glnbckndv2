@@ -60,51 +60,72 @@ const maintenanceResponse = await blockApiV2IfMaintenance();
     }
 
     if (taskKey === 'rate_glenn_playstore') {
-      const { data: existing } = await supabaseAdmin
-        .from('user_task_reward_claims')
-        .select('id')
+      const { data: beforeWallet } = await supabaseAdmin
+        .from('wallets')
+        .select('balance')
         .eq('user_id', auth.user.id)
-        .eq('task_key', 'rate_glenn_playstore')
         .maybeSingle();
+      const beforeBalance = Number(beforeWallet?.balance ?? 0);
 
-      if (existing) {
-        return NextResponse.json({
-          apiVersion: 'v2',
-          authenticated: true,
-          data: {
-            task_key: 'rate_glenn_playstore',
-            reward_amount: 50,
-            claimed_now: false,
-            eligible_now: false,
-            message: 'This reward was already claimed.',
-          },
-          userId: auth.user.id,
+      const { error: insertErr } = await supabaseAdmin
+        .from('user_task_reward_claims')
+        .insert({
+          user_id: auth.user.id,
+          task_key: 'rate_glenn_playstore',
+          reward_amount: 50,
+          source_table: 'earn_tasks',
         });
+
+      if (insertErr) {
+        if (insertErr.code === '23505') {
+          return NextResponse.json({
+            apiVersion: 'v2',
+            authenticated: true,
+            data: {
+              task_key: 'rate_glenn_playstore',
+              reward_amount: 50,
+              claimed_now: false,
+              eligible_now: false,
+              message: 'This reward was already claimed.',
+            },
+            userId: auth.user.id,
+          });
+        }
+        return NextResponse.json(
+          {
+            error: 'Claim failed',
+            message: insertErr.message || 'Unable to claim task reward.',
+          },
+          { status: 500 },
+        );
       }
 
-      await supabaseAdmin.from('user_task_reward_claims').insert({
-        user_id: auth.user.id,
-        task_key: 'rate_glenn_playstore',
-        reward_amount: 50,
-        source_table: 'earn_tasks',
-      });
+      // Guard against double-crediting when a DB trigger on
+      // user_task_reward_claims already adds reward_amount on insert.
+      const { data: afterWallet } = await supabaseAdmin
+        .from('wallets')
+        .select('balance')
+        .eq('user_id', auth.user.id)
+        .maybeSingle();
+      const creditedByTrigger =
+        afterWallet !== null &&
+        Number(afterWallet.balance ?? 0) > beforeBalance;
 
-      try {
-        await supabaseAdmin.rpc('credit_task_reward', {
-          p_user_id: auth.user.id,
-          p_reward: 50,
-        });
-      } catch (_) {
-        const { data: w } = await supabaseAdmin
-          .from('wallets')
-          .select('balance')
-          .eq('user_id', auth.user.id)
-          .maybeSingle();
-        const currentBal = (w?.balance as number) ?? 0;
-        await supabaseAdmin
-          .from('wallets')
-          .update({ balance: currentBal + 50 })
-          .eq('user_id', auth.user.id);
+      if (!creditedByTrigger) {
+        const { error: rpcErr } = await supabaseAdmin.rpc(
+          'credit_task_reward',
+          {
+            p_user_id: auth.user.id,
+            p_reward: 50,
+          },
+        );
+        if (rpcErr) {
+          const currentBal = Number(afterWallet?.balance ?? beforeBalance);
+          await supabaseAdmin
+            .from('wallets')
+            .update({ balance: currentBal + 50 })
+            .eq('user_id', auth.user.id);
+        }
       }
 
       return NextResponse.json({
