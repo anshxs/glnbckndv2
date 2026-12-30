@@ -301,7 +301,7 @@ export async function GET(request: NextRequest) {
         const conflict = await findActiveScrimConflictForTeams(myTeamIds, scrimId);
         if (conflict) {
           const notice =
-            `⚠️ "${conflict.teamName}" is already registered in "${conflict.scrimTitle}". ` +
+            `⚠️ "${conflict.teamName}" is currently in "${conflict.scrimTitle}". ` +
             'A team can only join 1 active scrim at a time — finish or withdraw from it first.';
           detailDescription = detailDescription ? `${notice}\n\n${detailDescription}` : notice;
         }
@@ -697,7 +697,7 @@ export async function POST(request: NextRequest) {
       const existingForTeam = allRegs.find((r) => String(r.team_id) === teamId);
       if (existingForTeam && existingForTeam.status === 'registered') {
         return NextResponse.json(
-          { error: 'This team is already registered for this scrim.' },
+          { error: 'This team is already entered in this scrim.' },
           { status: 409 },
         );
       }
@@ -712,7 +712,7 @@ export async function POST(request: NextRequest) {
       const activeConflict = await findActiveScrimConflictForTeams([teamId], scrimId);
       if (activeConflict) {
         const conflictMsg =
-          `"${String(team.name ?? 'This team')}" is already registered in "${activeConflict.scrimTitle}". ` +
+          `"${String(team.name ?? 'This team')}" is currently in "${activeConflict.scrimTitle}". ` +
           'A team can only join 1 active scrim at a time — finish or withdraw from it first.';
         return NextResponse.json(
           { error: conflictMsg, message: conflictMsg },
