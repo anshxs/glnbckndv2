@@ -47,7 +47,7 @@ async function findActiveScrimConflictForTeams(
   const { data, error } = await supabaseAdmin
     .from('tier_scrim_registrations')
     .select(
-      'team_id, team_name_snapshot, scrim_id, scrim:tier_scrims(id, title, status, finalized_at)',
+      'team_id, team_name_snapshot, scrim_id, scrim:tier_scrims(id, title, status, scheduled_at, finalized_at)',
     )
     .in('team_id', teamIds)
     .eq('status', 'registered')
@@ -55,13 +55,18 @@ async function findActiveScrimConflictForTeams(
 
   if (error || !data) return null;
 
+  const nowMs = Date.now();
   for (const row of data as Array<Record<string, unknown>>) {
     const sc = row.scrim as Record<string, unknown> | null;
     if (!sc) continue;
     const status = String(sc.status ?? '').toLowerCase();
-    const isActive =
-      (status === 'upcoming' || status === 'live') && sc.finalized_at == null;
-    if (isActive) {
+    if (status !== 'upcoming' || sc.finalized_at != null) continue;
+    const matchStartMs = sc.scheduled_at
+      ? Date.parse(String(sc.scheduled_at))
+      : NaN;
+    // Allow joining another scrim once this scrim's matches have already started.
+    const hasStarted = Number.isFinite(matchStartMs) && nowMs >= matchStartMs;
+    if (!hasStarted) {
       return {
         teamId: String(row.team_id),
         teamName: String(row.team_name_snapshot ?? 'One of your teams'),
@@ -301,8 +306,8 @@ export async function GET(request: NextRequest) {
         const conflict = await findActiveScrimConflictForTeams(myTeamIds, scrimId);
         if (conflict) {
           const notice =
-            `⚠️ "${conflict.teamName}" is currently in "${conflict.scrimTitle}". ` +
-            'A team can only join 1 active scrim at a time — finish or withdraw from it first.';
+            `⚠️ "${conflict.teamName}" is already in another scrim ("${conflict.scrimTitle}"). ` +
+            'Wait until those matches start or withdraw from it before joining another scrim.';
           detailDescription = detailDescription ? `${notice}\n\n${detailDescription}` : notice;
         }
       }
@@ -708,12 +713,12 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // Enforce at most 1 active scrim per team at a time
+      // Enforce at most 1 unstarted upcoming scrim per team at a time
       const activeConflict = await findActiveScrimConflictForTeams([teamId], scrimId);
       if (activeConflict) {
         const conflictMsg =
-          `"${String(team.name ?? 'This team')}" is currently in "${activeConflict.scrimTitle}". ` +
-          'A team can only join 1 active scrim at a time — finish or withdraw from it first.';
+          `"${String(team.name ?? 'This team')}" is already in another scrim ("${activeConflict.scrimTitle}"). ` +
+          'Wait until those matches start or withdraw from it before joining another scrim.';
         return NextResponse.json(
           { error: conflictMsg, message: conflictMsg },
           { status: 409 },
