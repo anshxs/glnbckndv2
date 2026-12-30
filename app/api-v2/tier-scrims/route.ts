@@ -306,7 +306,7 @@ export async function GET(request: NextRequest) {
         const conflict = await findActiveScrimConflictForTeams(myTeamIds, scrimId);
         if (conflict) {
           const notice =
-            `⚠️ "${conflict.teamName}" is already in another scrim ("${conflict.scrimTitle}"). ` +
+            `🚨 "${conflict.teamName}" is already in another scrim ${conflict.scrimTitle}. ` +
             'Wait until those matches start or withdraw from it before joining another scrim.';
           detailDescription = detailDescription ? `${notice}\n\n${detailDescription}` : notice;
         }
