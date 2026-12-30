@@ -34,6 +34,45 @@ async function isUserRegisteredForScrim(
   return { registered: regIds.length > 0, teamIds: regIds };
 }
 
+async function findActiveScrimConflictForTeams(
+  teamIds: string[],
+  excludeScrimId: string,
+): Promise<{
+  teamId: string;
+  teamName: string;
+  scrimId: string;
+  scrimTitle: string;
+} | null> {
+  if (teamIds.length === 0) return null;
+  const { data, error } = await supabaseAdmin
+    .from('tier_scrim_registrations')
+    .select(
+      'team_id, team_name_snapshot, scrim_id, scrim:tier_scrims(id, title, status, finalized_at)',
+    )
+    .in('team_id', teamIds)
+    .eq('status', 'registered')
+    .neq('scrim_id', excludeScrimId);
+
+  if (error || !data) return null;
+
+  for (const row of data as Array<Record<string, unknown>>) {
+    const sc = row.scrim as Record<string, unknown> | null;
+    if (!sc) continue;
+    const status = String(sc.status ?? '').toLowerCase();
+    const isActive =
+      (status === 'upcoming' || status === 'live') && sc.finalized_at == null;
+    if (isActive) {
+      return {
+        teamId: String(row.team_id),
+        teamName: String(row.team_name_snapshot ?? 'One of your teams'),
+        scrimId: String(row.scrim_id),
+        scrimTitle: String(sc.title ?? 'another scrim'),
+      };
+    }
+  }
+  return null;
+}
+
 export async function GET(request: NextRequest) {
   const auth = await guardApiV2Request(request);
   if (auth.response) return auth.response;
@@ -257,8 +296,20 @@ export async function GET(request: NextRequest) {
       }
 
       // Hide room credentials from non-registered users
+      let detailDescription = scrim.description ? String(scrim.description) : null;
+      if (!myReg && myTeamIds.length > 0 && scrim.status === 'upcoming') {
+        const conflict = await findActiveScrimConflictForTeams(myTeamIds, scrimId);
+        if (conflict) {
+          const notice =
+            `⚠️ "${conflict.teamName}" is already registered in "${conflict.scrimTitle}". ` +
+            'A team can only join 1 active scrim at a time — finish or withdraw from it first.';
+          detailDescription = detailDescription ? `${notice}\n\n${detailDescription}` : notice;
+        }
+      }
+
       const safeScrim = {
         ...scrim,
+        description: detailDescription,
         room_id: canSeePrivate ? scrim.room_id : null,
         room_password: canSeePrivate ? scrim.room_password : null,
         room_instructions: canSeePrivate ? scrim.room_instructions : null,
@@ -653,6 +704,18 @@ export async function POST(request: NextRequest) {
       if (activeRegs.length >= Number(scrim.max_teams ?? 12)) {
         return NextResponse.json(
           { error: 'This scrim session is already full.' },
+          { status: 409 },
+        );
+      }
+
+      // Enforce at most 1 active scrim per team at a time
+      const activeConflict = await findActiveScrimConflictForTeams([teamId], scrimId);
+      if (activeConflict) {
+        const conflictMsg =
+          `"${String(team.name ?? 'This team')}" is already registered in "${activeConflict.scrimTitle}". ` +
+          'A team can only join 1 active scrim at a time — finish or withdraw from it first.';
+        return NextResponse.json(
+          { error: conflictMsg, message: conflictMsg },
           { status: 409 },
         );
       }
