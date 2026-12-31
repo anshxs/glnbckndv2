@@ -1,5 +1,4 @@
 import crypto from 'crypto';
-import { AccessToken } from 'livekit-server-sdk';
 import { getAuthenticatedUser } from '@/lib/auth';
 import {
   jsonError,
@@ -7,6 +6,11 @@ import {
   jsonSuccess,
   jsonUnauthorized,
 } from '@/lib/api-response';
+import {
+  hasLiveKitConfigured,
+  mintLiveKitToken,
+  resolveLiveKitForRoom,
+} from '@/lib/livekit';
 import { supabaseAdmin } from '@/lib/supabase';
 
 const UUID_REGEX =
@@ -78,11 +82,7 @@ export async function POST(req: Request) {
       return jsonForbidden('Invalid request signature.');
     }
 
-    const livekitUrl = process.env.LIVEKIT_URL || '';
-    const livekitApiKey = process.env.LIVEKIT_API_KEY || '';
-    const livekitApiSecret = process.env.LIVEKIT_API_SECRET || '';
-
-    if (!livekitUrl || !livekitApiKey || !livekitApiSecret) {
+    if (!hasLiveKitConfigured()) {
       return jsonError('LiveKit is not configured on the server.', 503);
     }
 
@@ -186,30 +186,30 @@ export async function POST(req: Request) {
       Math.max(300, Number(process.env.CALL_TOKEN_TTL_SECONDS || 3600))
     );
 
-    const at = new AccessToken(livekitApiKey, livekitApiSecret, {
+    const credential = await resolveLiveKitForRoom(roomName);
+    if (!credential) {
+      return jsonError(
+        'No LiveKit voice server is currently available. Please try again shortly.',
+        503,
+      );
+    }
+
+    const token = await mintLiveKitToken({
+      credential,
+      roomName,
       identity: user.id,
       name: displayName,
-      ttl,
-      metadata: JSON.stringify({
+      ttlSeconds: ttl,
+      metadata: {
         username: profile?.username || '',
         avatarUrl: profile?.avatarurl || '',
         callType,
         scope,
-      }),
+      },
     });
-
-    at.addGrant({
-      roomJoin: true,
-      room: roomName,
-      canPublish: true,
-      canSubscribe: true,
-      canPublishData: true,
-    });
-
-    const token = await at.toJwt();
 
     return jsonSuccess({
-      url: livekitUrl,
+      url: credential.wsUrl,
       token,
       roomName,
       participantIdentity: user.id,

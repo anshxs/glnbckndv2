@@ -1,9 +1,14 @@
 import crypto from 'crypto';
-import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 import { after, NextRequest, NextResponse } from 'next/server';
 
 import { guardApiV2Request, readJsonBody } from '@/lib/api-v2-guards';
 import { sendFcmToUsers } from '@/lib/fcm';
+import {
+  hasLiveKitConfigured,
+  listLiveKitParticipants,
+  mintLiveKitToken,
+  resolveLiveKitForRoom,
+} from '@/lib/livekit';
 import { serverCache } from '@/lib/server-cache';
 import { supabaseAdmin } from '@/lib/supabase';
 
@@ -86,24 +91,12 @@ function formatRoom(
   };
 }
 
-function getRoomServiceClient(): RoomServiceClient | null {
-  const livekitUrl = process.env.LIVEKIT_URL || '';
-  const livekitApiKey = process.env.LIVEKIT_API_KEY || '';
-  const livekitApiSecret = process.env.LIVEKIT_API_SECRET || '';
-  if (!livekitUrl || !livekitApiKey || !livekitApiSecret) return null;
-  const httpUrl = livekitUrl
-    .replace(/^wss:\/\//, 'https://')
-    .replace(/^ws:\/\//, 'http://');
-  return new RoomServiceClient(httpUrl, livekitApiKey, livekitApiSecret);
-}
-
 async function fetchActiveByRoom(
   roomIds: string[],
   profiles: Map<string, UserProfileRow>,
 ): Promise<Map<string, Array<Record<string, unknown>>>> {
   const activeMap = new Map<string, Array<Record<string, unknown>>>();
-  const roomService = getRoomServiceClient();
-  if (!roomService || roomIds.length === 0) return activeMap;
+  if (!hasLiveKitConfigured() || roomIds.length === 0) return activeMap;
 
   const missingIds = new Set<string>();
   const rawByRoom = new Map<
@@ -119,13 +112,8 @@ async function fetchActiveByRoom(
           12_000,
           45_000,
           async () => {
-            const list = await Promise.race([
-              roomService.listParticipants(`live_room_${rid}`),
-              new Promise<never>((_, reject) =>
-                setTimeout(() => reject(new Error('timeout')), 1200),
-              ),
-            ]);
-            return (list ?? []).map((p) => {
+            const list = await listLiveKitParticipants(`live_room_${rid}`, 1200);
+            return list.map((p) => {
               const identity = String(p.identity ?? '');
               let avatarUrl: string | null = null;
               if (p.metadata) {
@@ -225,21 +213,29 @@ export async function GET(request: NextRequest) {
         );
       }
 
-      const livekitUrl = process.env.LIVEKIT_URL || '';
-      const livekitApiKey = process.env.LIVEKIT_API_KEY || '';
-      const livekitApiSecret = process.env.LIVEKIT_API_SECRET || '';
-      if (!livekitUrl || !livekitApiKey || !livekitApiSecret) {
+      if (!hasLiveKitConfigured()) {
         return NextResponse.json(
           { error: 'LiveKit is not configured on the server.' },
           { status: 503 },
         );
       }
 
-      const { data: profile } = await supabaseAdmin
-        .from('sensitive_userdata')
-        .select('name, username, avatarurl')
-        .eq('id', userId)
-        .maybeSingle();
+      const roomName = `live_room_${roomId}`;
+      const [credential, { data: profile }] = await Promise.all([
+        resolveLiveKitForRoom(roomName),
+        supabaseAdmin
+          .from('sensitive_userdata')
+          .select('name, username, avatarurl')
+          .eq('id', userId)
+          .maybeSingle(),
+      ]);
+
+      if (!credential) {
+        return NextResponse.json(
+          { error: 'No LiveKit voice server is currently available.' },
+          { status: 503 },
+        );
+      }
 
       const displayName =
         (profile?.name && String(profile.name).trim()) ||
@@ -250,30 +246,22 @@ export async function GET(request: NextRequest) {
         7200,
         Math.max(300, Number(process.env.CALL_TOKEN_TTL_SECONDS || 3600)),
       );
-      const roomName = `live_room_${roomId}`;
 
-      const at = new AccessToken(livekitApiKey, livekitApiSecret, {
+      const token = await mintLiveKitToken({
+        credential,
+        roomName,
         identity: userId,
         name: displayName,
-        ttl,
-        metadata: JSON.stringify({
+        ttlSeconds: ttl,
+        metadata: {
           username: profile?.username || '',
           avatarUrl: profile?.avatarurl || '',
           role: member.role,
           callType: 'audio',
           scope: 'live_room',
           roomId,
-        }),
+        },
       });
-      at.addGrant({
-        roomJoin: true,
-        room: roomName,
-        canPublish: true,
-        canSubscribe: true,
-        canPublishData: true,
-      });
-
-      const token = await at.toJwt();
 
       // Notify all other room members that this user joined (non-blocking, 60s reconnect throttle)
       const notifyKey = `live_room_join_push:${roomId}:${userId}`;
@@ -336,7 +324,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({
         ok: true,
         data: {
-          url: livekitUrl,
+          url: credential.wsUrl,
           token,
           roomName,
           participantIdentity: userId,

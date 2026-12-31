@@ -1,4 +1,3 @@
-import { RoomServiceClient } from 'livekit-server-sdk';
 import { after, NextRequest, NextResponse } from 'next/server';
 
 import {
@@ -7,6 +6,7 @@ import {
   requireApiV2Auth,
 } from '@/lib/api-v2-guards';
 import { sendFcmToUsers } from '@/lib/fcm';
+import { deleteLiveKitRoom } from '@/lib/livekit';
 import { supabaseAdmin } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
@@ -14,17 +14,6 @@ export const runtime = 'nodejs';
 
 const ALLOWED_STATUSES = new Set(['ringing', 'active', 'declined', 'ended', 'missed']);
 const TERMINAL_STATUSES = new Set(['declined', 'ended', 'missed']);
-
-function getRoomServiceClient(): RoomServiceClient | null {
-  const livekitUrl = process.env.LIVEKIT_URL || '';
-  const livekitApiKey = process.env.LIVEKIT_API_KEY || '';
-  const livekitApiSecret = process.env.LIVEKIT_API_SECRET || '';
-  if (!livekitUrl || !livekitApiKey || !livekitApiSecret) return null;
-  const httpUrl = livekitUrl
-    .replace(/^wss:\/\//, 'https://')
-    .replace(/^ws:\/\//, 'http://');
-  return new RoomServiceClient(httpUrl, livekitApiKey, livekitApiSecret);
-}
 
 export async function PATCH(
   request: NextRequest,
@@ -80,17 +69,7 @@ export async function PATCH(
       const tasks: Array<Promise<unknown>> = [];
 
       if (roomName) {
-        const roomService = getRoomServiceClient();
-        if (roomService) {
-          tasks.push(
-            Promise.race([
-              roomService.deleteRoom(roomName),
-              new Promise((_, reject) =>
-                setTimeout(() => reject(new Error('timeout')), 2000),
-              ),
-            ]).catch(() => {}),
-          );
-        }
+        tasks.push(deleteLiveKitRoom(roomName, 2000).catch(() => {}));
       }
 
       if (peerIds.length > 0) {
