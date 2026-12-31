@@ -46,16 +46,22 @@ function makeCredId(wsUrl: string, apiKey: string): string {
 }
 
 /**
- * Loads all configured LiveKit credentials from ENV.
- * Supports all 3 formats simultaneously (deduplicated by url + apiKey):
+ * Loads all configured LiveKit credentials from ENV (deduplicated by url + apiKey):
  *
- * 1. `LIVEKIT_CREDENTIALS` — JSON array:
- *    `[{"url":"wss://a.livekit.cloud","apiKey":"...","apiSecret":"..."}, ...]`
- * 2. Numbered vars (`LIVEKIT_URL_1`, `LIVEKIT_API_KEY_1`, `LIVEKIT_API_SECRET_1`, `_2`, ...):
- *    `LIVEKIT_URL_N` is optional and falls back to `LIVEKIT_URL`.
- * 3. Legacy single vars (`LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`).
+ * 1. Comma-separated lists (primary):
+ *    `LIVEKIT_URLS=wss://proj1.livekit.cloud,wss://proj2.livekit.cloud`
+ *    `LIVEKIT_API_KEYS=APIkey1,APIkey2`
+ *    `LIVEKIT_API_SECRETS=secret1,secret2`
+ *    (If `LIVEKIT_URLS` has 1 URL or is omitted, it falls back to that URL / `LIVEKIT_URL`.)
+ * 2. Legacy single vars (`LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`).
  */
 export function loadLiveKitCredentials(): LiveKitCredential[] {
+  const splitCsv = (raw: string | undefined): string[] =>
+    (raw || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
   const defaultUrl = normalizeWsUrl(process.env.LIVEKIT_URL || '');
   const list: LiveKitCredential[] = [];
   const seen = new Set<string>();
@@ -83,48 +89,30 @@ export function loadLiveKitCredentials(): LiveKitCredential[] {
     });
   };
 
-  // 1. JSON array in LIVEKIT_CREDENTIALS
-  const rawJson = (process.env.LIVEKIT_CREDENTIALS || '').trim();
-  if (rawJson) {
-    try {
-      const parsed = JSON.parse(rawJson);
-      if (Array.isArray(parsed)) {
-        parsed.forEach((entry, idx) => {
-          if (!entry || typeof entry !== 'object') return;
-          const obj = entry as Record<string, unknown>;
-          const url = String(obj.url ?? obj.wsUrl ?? obj.host ?? '').trim();
-          const key = String(obj.apiKey ?? obj.api_key ?? obj.key ?? '').trim();
-          const secret = String(
-            obj.apiSecret ?? obj.api_secret ?? obj.secret ?? '',
-          ).trim();
-          const label = String(obj.label ?? obj.name ?? `json_${idx + 1}`).trim();
-          pushCred(label, url, key, secret);
-        });
-      }
-    } catch (err) {
-      console.error('[livekit] Failed to parse LIVEKIT_CREDENTIALS JSON:', err);
+  // 1. Comma-separated LIVEKIT_URLS / LIVEKIT_API_KEYS / LIVEKIT_API_SECRETS
+  const urls = splitCsv(process.env.LIVEKIT_URLS);
+  const keys = splitCsv(process.env.LIVEKIT_API_KEYS);
+  const secrets = splitCsv(process.env.LIVEKIT_API_SECRETS);
+
+  if (keys.length > 0 || secrets.length > 0) {
+    if (keys.length !== secrets.length) {
+      console.warn(
+        `[livekit] Mismatched counts: LIVEKIT_API_KEYS (${keys.length}) vs LIVEKIT_API_SECRETS (${secrets.length}).`,
+      );
+    }
+    if (urls.length > 1 && urls.length !== Math.min(keys.length, secrets.length)) {
+      console.warn(
+        `[livekit] Mismatched counts: LIVEKIT_URLS (${urls.length}) vs keys (${Math.min(keys.length, secrets.length)}).`,
+      );
+    }
+    const count = Math.min(keys.length, secrets.length);
+    for (let i = 0; i < count; i++) {
+      const rawUrl = urls.length === 1 ? urls[0] : urls[i];
+      pushCred(`pool_${i + 1}`, rawUrl, keys[i], secrets[i]);
     }
   }
 
-  // 2. Numbered env vars: LIVEKIT_API_KEY_1, LIVEKIT_API_KEY_2, ... (sorted numerically)
-  const numberedIndices = new Set<number>();
-  for (const key of Object.keys(process.env)) {
-    const match = key.match(/^LIVEKIT_API_KEY_(\d+)$/);
-    if (match) {
-      numberedIndices.add(Number(match[1]));
-    }
-  }
-  const sortedIndices = Array.from(numberedIndices).sort((a, b) => a - b);
-  for (const idx of sortedIndices) {
-    pushCred(
-      `env_${idx}`,
-      process.env[`LIVEKIT_URL_${idx}`],
-      process.env[`LIVEKIT_API_KEY_${idx}`],
-      process.env[`LIVEKIT_API_SECRET_${idx}`],
-    );
-  }
-
-  // 3. Legacy single LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET
+  // 2. Legacy single LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET
   pushCred(
     'default',
     process.env.LIVEKIT_URL,
