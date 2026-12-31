@@ -172,12 +172,45 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    const { searchParams } = new URL(request.url);
+    const rawGroupsLimit = searchParams.get('groupsLimit')?.trim() ?? '';
+    const rawGroupsOffset = searchParams.get('groupsOffset')?.trim() ?? '';
+    const hasGroupsOffset = rawGroupsOffset.length > 0;
+    const parsedGroupsOffset = hasGroupsOffset
+      ? Math.max(0, Math.trunc(Number(rawGroupsOffset) || 0))
+      : null;
+    const parsedGroupsLimit =
+      rawGroupsLimit.length > 0 ? Math.trunc(Number(rawGroupsLimit) || 0) : null;
+    const effectiveGroupsLimit = hasGroupsOffset
+      ? parsedGroupsLimit && parsedGroupsLimit > 0
+        ? parsedGroupsLimit
+        : null
+      : Math.min(
+          Math.max(
+            parsedGroupsLimit && parsedGroupsLimit > 0 ? parsedGroupsLimit : 50,
+            1,
+          ),
+          100,
+        );
+    const allGroups = groupsRes.error || !Array.isArray(groupsRes.data)
+      ? []
+      : (groupsRes.data as Array<Record<string, unknown>>);
+    const gStart = parsedGroupsOffset ?? 0;
+    const pagedGroups =
+      effectiveGroupsLimit !== null
+        ? allGroups.slice(gStart, gStart + effectiveGroupsLimit)
+        : allGroups.slice(gStart);
+
     return NextResponse.json(
       {
         ok: true,
         apiVersion: 'v3',
         data: {
-          groups: groupsRes.error ? [] : (groupsRes.data ?? []),
+          groups: pagedGroups,
+          groupsHasMore:
+            effectiveGroupsLimit !== null
+              ? gStart + effectiveGroupsLimit < allGroups.length
+              : false,
           rolesMap,
           sidebarCounts,
           dmUnreadCount: dmUnreadRes.error ? 0 : (dmUnreadRes.count ?? 0),

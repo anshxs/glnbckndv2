@@ -41,9 +41,43 @@ export async function GET(request: NextRequest) {
   if (type === 'conversations') {
     const token = extractBearerToken(request);
     const client = token ? createUserSupabaseClient(token) : supabaseAdmin;
-    const { data, error } = await client.rpc('get_user_conversations', {
+    const rawLimit = searchParams.get('limit')?.trim() ?? '';
+    const rawOffset = searchParams.get('offset')?.trim() ?? '';
+    const hasOffset = rawOffset.length > 0;
+    const parsedOffset = hasOffset ? Math.max(0, Math.trunc(Number(rawOffset) || 0)) : null;
+    const parsedLimit = rawLimit.length > 0 ? Math.trunc(Number(rawLimit) || 0) : null;
+
+    // No offset asked -> cap at 50..100 (default 50).
+    // Offset explicitly asked -> no artificial cap (uses limit only if > 0).
+    const effectiveLimit = hasOffset
+      ? parsedLimit && parsedLimit > 0
+        ? parsedLimit
+        : null
+      : Math.min(Math.max(parsedLimit && parsedLimit > 0 ? parsedLimit : 50, 1), 100);
+
+    let data: unknown = null;
+    let error: { message: string; code?: string } | null = null;
+    const pagedRes = await client.rpc('get_user_conversations', {
       user_uuid: userId,
+      p_limit: effectiveLimit,
+      p_offset: parsedOffset,
     });
+    if (pagedRes.error) {
+      // Fallback if SQL migration (3-arg wrapper) hasn't been applied yet
+      const code = pagedRes.error.code || '';
+      if (code === '42883' || code === 'PGRST202') {
+        const legacyRes = await client.rpc('get_user_conversations', {
+          user_uuid: userId,
+        });
+        data = legacyRes.data;
+        error = legacyRes.error;
+      } else {
+        error = pagedRes.error;
+      }
+    } else {
+      data = pagedRes.data;
+    }
+
     if (error) {
       return NextResponse.json(
         { error: 'Failed to load conversations', message: error.message },
@@ -51,9 +85,17 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const rows = Array.isArray(data)
+    let rows = Array.isArray(data)
       ? data.map((r) => ({ ...(r as Record<string, unknown>) }))
       : [];
+
+    // Ensure consistent cap/slice even when falling back to 1-arg RPC
+    if (pagedRes.error) {
+      const start = parsedOffset ?? 0;
+      rows = effectiveLimit !== null ? rows.slice(start, start + effectiveLimit) : rows.slice(start);
+    }
+    const hasMore = effectiveLimit !== null ? rows.length >= effectiveLimit : false;
+
     const otherIds = Array.from(
       new Set(
         rows
@@ -84,7 +126,7 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    return NextResponse.json({ ok: true, data: rows });
+    return NextResponse.json({ ok: true, data: rows, hasMore });
   }
 
   if (type === 'messages') {
@@ -96,14 +138,44 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const { data, error } = await supabaseAdmin
+    const before = searchParams.get('before')?.trim() || null;
+    const rawLimit = searchParams.get('limit')?.trim() ?? '';
+    const rawOffset = searchParams.get('offset')?.trim() ?? '';
+    const hasOffset = rawOffset.length > 0;
+    const parsedOffset = hasOffset ? Math.max(0, Math.trunc(Number(rawOffset) || 0)) : null;
+    const parsedLimit = rawLimit.length > 0 ? Math.trunc(Number(rawLimit) || 0) : null;
+
+    // No offset asked -> cap at 50..100 (default 50).
+    // Offset explicitly asked -> no artificial cap unless limit is provided.
+    const effectiveLimit = hasOffset
+      ? parsedLimit && parsedLimit > 0
+        ? parsedLimit
+        : null
+      : Math.min(Math.max(parsedLimit && parsedLimit > 0 ? parsedLimit : 50, 1), 100);
+
+    let query = supabaseAdmin
       .from('directmsgs')
       .select('*')
       .or(
         `and(sender_id.eq.${userId},receiver_id.eq.${otherUserId}),and(sender_id.eq.${otherUserId},receiver_id.eq.${userId})`,
       )
-      .order('created_at', { ascending: false })
-      .limit(150);
+      .order('created_at', { ascending: false });
+
+    if (before) {
+      query = query.lt('created_at', before);
+    }
+
+    if (hasOffset && parsedOffset !== null) {
+      if (effectiveLimit !== null) {
+        query = query.range(parsedOffset, parsedOffset + effectiveLimit - 1);
+      } else {
+        query = query.range(parsedOffset, parsedOffset + 10000 - 1);
+      }
+    } else if (effectiveLimit !== null) {
+      query = query.limit(effectiveLimit);
+    }
+
+    const { data, error } = await query;
 
     if (error) {
       return NextResponse.json(
@@ -112,7 +184,10 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const filtered = (data ?? [])
+    const rawRows = data ?? [];
+    const hasMore = effectiveLimit !== null ? rawRows.length >= effectiveLimit : false;
+
+    const filtered = rawRows
       .reverse()
       .filter((m) => {
         if (m.sender_id === userId && m.deleted_for_sender === true) return false;
@@ -121,7 +196,7 @@ export async function GET(request: NextRequest) {
         return true;
       });
 
-    return NextResponse.json({ ok: true, data: filtered });
+    return NextResponse.json({ ok: true, data: filtered, hasMore });
   }
 
   if (type === 'search_users') {

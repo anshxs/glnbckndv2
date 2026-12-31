@@ -40,22 +40,105 @@ export async function GET(request: NextRequest) {
   }
 
   if (type === 'messages' && groupId) {
-    const { data: messages, error } = await userClient.rpc(
-      'get_chat_group_messages',
-      { p_group_id: groupId },
-    );
-    if (error) {
-      return NextResponse.json(
-        { error: 'Failed to load messages', message: error.message },
-        { status: 500 },
-      );
+    const before = searchParams.get('before')?.trim() || null;
+    const rawLimit = searchParams.get('limit')?.trim() ?? '';
+    const rawOffset = searchParams.get('offset')?.trim() ?? '';
+    const hasOffset = rawOffset.length > 0;
+    const parsedOffset = hasOffset ? Math.max(0, Math.trunc(Number(rawOffset) || 0)) : null;
+    const parsedLimit = rawLimit.length > 0 ? Math.trunc(Number(rawLimit) || 0) : null;
+
+    // No offset asked -> cap at 50..100 (default 50).
+    // Offset explicitly asked -> no artificial cap unless limit is provided.
+    const effectiveLimit = hasOffset
+      ? parsedLimit && parsedLimit > 0
+        ? parsedLimit
+        : null
+      : Math.min(Math.max(parsedLimit && parsedLimit > 0 ? parsedLimit : 50, 1), 100);
+
+    // Check membership before querying chat_group_messages directly
+    const [{ data: groupRow }, { data: membership }] = await Promise.all([
+      supabaseAdmin
+        .from('chat_groups')
+        .select('id, owner_id')
+        .eq('id', groupId)
+        .maybeSingle(),
+      supabaseAdmin
+        .from('chat_group_members')
+        .select('user_id')
+        .eq('group_id', groupId)
+        .eq('user_id', auth.user.id)
+        .eq('status', 'active')
+        .maybeSingle(),
+    ]);
+
+    if (!groupRow || (groupRow.owner_id !== auth.user.id && !membership)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const msgList = Array.isArray(messages) ? messages : [];
+    let msgList: Array<Record<string, unknown>> = [];
+    let hasMore = false;
+
+    let msgQuery = supabaseAdmin
+      .from('chat_group_messages')
+      .select('id, group_id, user_id, text, media_urls, giphy_urls, meme_sound, created_at')
+      .eq('group_id', groupId)
+      .order('created_at', { ascending: false });
+
+    if (before) {
+      msgQuery = msgQuery.lt('created_at', before);
+    }
+
+    if (hasOffset && parsedOffset !== null) {
+      if (effectiveLimit !== null) {
+        msgQuery = msgQuery.range(parsedOffset, parsedOffset + effectiveLimit - 1);
+      } else {
+        msgQuery = msgQuery.range(parsedOffset, parsedOffset + 10000 - 1);
+      }
+    } else if (effectiveLimit !== null) {
+      msgQuery = msgQuery.limit(effectiveLimit);
+    }
+
+    const directRes = await msgQuery;
+    if (!directRes.error) {
+      const rawRows = (directRes.data ?? []) as Array<Record<string, unknown>>;
+      hasMore = effectiveLimit !== null ? rawRows.length >= effectiveLimit : false;
+      msgList = rawRows.reverse();
+    } else {
+      // Fallback to legacy RPC if direct table select fails
+      const { data: messages, error } = await userClient.rpc(
+        'get_chat_group_messages',
+        { p_group_id: groupId },
+      );
+      if (error) {
+        return NextResponse.json(
+          { error: 'Failed to load messages', message: error.message },
+          { status: 500 },
+        );
+      }
+      const all = Array.isArray(messages) ? (messages as Array<Record<string, unknown>>) : [];
+      const filtered = before
+        ? all.filter((m) => String(m.created_at ?? '') < before)
+        : all;
+      if (hasOffset && parsedOffset !== null) {
+        const desc = [...filtered].reverse();
+        const slice =
+          effectiveLimit !== null
+            ? desc.slice(parsedOffset, parsedOffset + effectiveLimit)
+            : desc.slice(parsedOffset);
+        hasMore = effectiveLimit !== null ? slice.length >= effectiveLimit : false;
+        msgList = slice.reverse();
+      } else if (effectiveLimit !== null) {
+        hasMore = filtered.length > effectiveLimit;
+        msgList = filtered.slice(Math.max(0, filtered.length - effectiveLimit));
+      } else {
+        msgList = filtered;
+      }
+    }
+
     const userIds = Array.from(
       new Set(
         msgList
-          .map((m) => (m as Record<string, unknown>).user_id?.toString())
+          .map((m) => m.user_id?.toString())
           .filter((id): id is string => Boolean(id)),
       ),
     );
@@ -74,6 +157,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       ok: true,
       data: { messages: msgList, usersById },
+      hasMore,
     });
   }
 
@@ -218,12 +302,34 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  const rawLimit = searchParams.get('limit')?.trim() ?? '';
+  const rawOffset = searchParams.get('offset')?.trim() ?? '';
+  const hasOffset = rawOffset.length > 0;
+  const parsedOffset = hasOffset ? Math.max(0, Math.trunc(Number(rawOffset) || 0)) : null;
+  const parsedLimit = rawLimit.length > 0 ? Math.trunc(Number(rawLimit) || 0) : null;
+  const effectiveLimit = hasOffset
+    ? parsedLimit && parsedLimit > 0
+      ? parsedLimit
+      : null
+    : Math.min(Math.max(parsedLimit && parsedLimit > 0 ? parsedLimit : 50, 1), 100);
+
+  const allGroups = Array.isArray(groupsRes.data)
+    ? [...(groupsRes.data as Array<Record<string, unknown>>)]
+    : [];
+  const start = parsedOffset ?? 0;
+  const slicedGroups =
+    effectiveLimit !== null
+      ? allGroups.slice(start, start + effectiveLimit)
+      : allGroups.slice(start);
+  const hasMore = effectiveLimit !== null ? start + effectiveLimit < allGroups.length : false;
+
   return NextResponse.json({
     ok: true,
     data: {
-      groups: groupsRes.data ?? [],
+      groups: slicedGroups,
       rolesMap,
     },
+    hasMore,
   });
 }
 
