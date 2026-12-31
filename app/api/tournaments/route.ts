@@ -45,107 +45,165 @@ export async function GET(req: NextRequest) {
     const { participatedTourneyIds, wonTourneyIds, userParticipantsByTourney } = userParticipation;
     const userRegisteredTournamentIds = Array.from(participatedTourneyIds);
 
-    let query = supabaseAdmin
-      .from('tournaments')
-      .select(
+    const runListQuery = (withSortOrder: boolean) => {
+      const selectCols = withSortOrder
+        ? `
+          id,
+          tournament_name,
+          description,
+          categories,
+          type,
+          registration_mode,
+          maptype,
+          totalslots,
+          slotsleft,
+          tournament_datetime,
+          entryfee,
+          prizepool,
+          is_rupee_prizepool,
+          image_url,
+          banner_url,
+          prizedistribution,
+          stream_url,
+          is_big_tournament,
+          results_submitted,
+          result_verified,
+          payout_status,
+          revive_allowed,
+          per_kill,
+          registration_allowed,
+          tc_color,
+          is_external,
+          external_link,
+          game_id,
+          organiser_id,
+          status,
+          tournament_format,
+          current_stage_id,
+          sort_order,
+          created_at,
+          game:games(id, name, icon_url, slug),
+          organiser:organizations(id, name, slug, logo_url, banner_url, contact, is_verified)
         `
-        id,
-        tournament_name,
-        description,
-        categories,
-        type,
-        registration_mode,
-        maptype,
-        totalslots,
-        slotsleft,
-        tournament_datetime,
-        entryfee,
-        prizepool,
-        is_rupee_prizepool,
-        image_url,
-        banner_url,
-        prizedistribution,
-        stream_url,
-        is_big_tournament,
-        results_submitted,
-        result_verified,
-        payout_status,
-        revive_allowed,
-        per_kill,
-        registration_allowed,
-        tc_color,
-        is_external,
-        external_link,
-        game_id,
-        organiser_id,
-        status,
-        tournament_format,
-        current_stage_id,
-        created_at,
-        game:games(id, name, icon_url, slug),
-        organiser:organizations(id, name, slug, logo_url, banner_url, contact, is_verified)
-      `,
-        { count: 'exact' }
-      );
+        : `
+          id,
+          tournament_name,
+          description,
+          categories,
+          type,
+          registration_mode,
+          maptype,
+          totalslots,
+          slotsleft,
+          tournament_datetime,
+          entryfee,
+          prizepool,
+          is_rupee_prizepool,
+          image_url,
+          banner_url,
+          prizedistribution,
+          stream_url,
+          is_big_tournament,
+          results_submitted,
+          result_verified,
+          payout_status,
+          revive_allowed,
+          per_kill,
+          registration_allowed,
+          tc_color,
+          is_external,
+          external_link,
+          game_id,
+          organiser_id,
+          status,
+          tournament_format,
+          current_stage_id,
+          created_at,
+          game:games(id, name, icon_url, slug),
+          organiser:organizations(id, name, slug, logo_url, banner_url, contact, is_verified)
+        `;
+      let query = supabaseAdmin
+        .from('tournaments')
+        .select(selectCols, { count: 'exact' });
 
-    // Apply Filters
-    if (filter === 'upcoming') {
-      query = query
-        .eq('results_submitted', false)
-        .neq('status', 'completed')
-        .gte('tournament_datetime', now)
-        .order('tournament_datetime', { ascending: true });
-    } else if (filter === 'ongoing') {
-      query = query
-        .eq('results_submitted', false)
-        .neq('status', 'completed')
-        .lte('tournament_datetime', now)
-        .order('tournament_datetime', { ascending: false });
-    } else if (filter === 'completed') {
-      query = query
-        .or('results_submitted.eq.true,status.eq.completed')
-        .order('tournament_datetime', { ascending: false });
-    } else {
-      // 'all' (main tournaments feed):
-      // Don't show tournaments that are completed and not registered.
-      // Show registered tournaments until paid out.
-      if (userRegisteredTournamentIds.length > 0) {
-        query = query
-          .or(
-            `and(results_submitted.eq.false,status.neq.completed),and(id.in.(${userRegisteredTournamentIds.join(',')}),payout_status.neq.paid)`
-          )
-          .order('tournament_datetime', { ascending: false });
-      } else {
+      if (withSortOrder) {
+        query = query.order('sort_order', { ascending: true });
+      }
+
+      // Apply Filters
+      if (filter === 'upcoming') {
         query = query
           .eq('results_submitted', false)
           .neq('status', 'completed')
+          .gte('tournament_datetime', now)
+          .order('tournament_datetime', { ascending: true });
+      } else if (filter === 'ongoing') {
+        query = query
+          .eq('results_submitted', false)
+          .neq('status', 'completed')
+          .lte('tournament_datetime', now)
           .order('tournament_datetime', { ascending: false });
-      }
-    }
-
-    if (category) {
-      if (['solo', 'duo', 'squad'].includes(category.toLowerCase())) {
-        query = query.eq('type', category.toLowerCase());
+      } else if (filter === 'completed') {
+        query = query
+          .or('results_submitted.eq.true,status.eq.completed')
+          .order('tournament_datetime', { ascending: false });
       } else {
-        query = query.ilike('categories', `%${category}%`);
+        // 'all' (main tournaments feed):
+        // Don't show tournaments that are completed and not registered.
+        // Show registered tournaments until paid out.
+        if (userRegisteredTournamentIds.length > 0) {
+          query = query
+            .or(
+              `and(results_submitted.eq.false,status.neq.completed),and(id.in.(${userRegisteredTournamentIds.join(',')}),payout_status.neq.paid)`
+            )
+            .order('tournament_datetime', { ascending: false });
+        } else {
+          query = query
+            .eq('results_submitted', false)
+            .neq('status', 'completed')
+            .order('tournament_datetime', { ascending: false });
+        }
       }
+
+      if (category) {
+        if (['solo', 'duo', 'squad'].includes(category.toLowerCase())) {
+          query = query.eq('type', category.toLowerCase());
+        } else {
+          query = query.ilike('categories', `%${category}%`);
+        }
+      }
+
+      if (gameId) {
+        query = query.eq('game_id', gameId);
+      }
+
+      if (isBig === 'true') {
+        query = query.eq('is_big_tournament', true);
+      }
+
+      if (search && search.trim().length > 0) {
+        query = query.ilike('tournament_name', `%${search.trim()}%`);
+      }
+
+      return query.range(offset, offset + limit - 1);
+    };
+
+    let { data: tournaments, count, error } = (await runListQuery(true)) as {
+      data: Array<Record<string, any>> | null;
+      count: number | null;
+      error: { code?: string; message?: string } | null;
+    };
+    if (error && error.code === '42703') {
+      // Graceful fallback if sort_order migration hasn't been executed yet
+      const fallback = (await runListQuery(false)) as {
+        data: Array<Record<string, any>> | null;
+        count: number | null;
+        error: { code?: string; message?: string } | null;
+      };
+      tournaments = fallback.data;
+      count = fallback.count;
+      error = fallback.error;
     }
-
-    if (gameId) {
-      query = query.eq('game_id', gameId);
-    }
-
-    if (isBig === 'true') {
-      query = query.eq('is_big_tournament', true);
-    }
-
-    if (search && search.trim().length > 0) {
-      query = query.ilike('tournament_name', `%${search.trim()}%`);
-    }
-
-    query = query.range(offset, offset + limit - 1);
-
-    const { data: tournaments, count, error } = await query;
 
     if (error) {
       console.error('[Tournaments List Error]:', error);

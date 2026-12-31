@@ -14,10 +14,10 @@ export interface LiveKitCredential {
 }
 
 const HEALTH_OK_TTL_MS = 60_000;
-const HEALTH_TRANSIENT_COOLDOWN_MS = 3 * 60_000;
+const HEALTH_TRANSIENT_COOLDOWN_MS = 60_000;
 const HEALTH_QUOTA_COOLDOWN_MS = 15 * 60_000;
 const ROOM_PIN_TTL_MS = 4 * 60 * 60_000;
-const PROBE_TIMEOUT_MS = 2_000;
+const PROBE_TIMEOUT_MS = 4_000;
 
 const globalForLiveKit = globalThis as unknown as {
   __glennLiveKitRrIndex?: number;
@@ -342,7 +342,11 @@ export async function resolveLiveKitForRoom(
     }
   }
 
-  return null;
+  // Fallback: never hard-fail all voice rooms if probes only hit transient timeouts/5xx.
+  console.warn(
+    `[livekit] All ${creds.length} credential probes failed for "${roomName}"; falling back to first configured credential "${creds[0].label}".`,
+  );
+  return creds[0];
 }
 
 export async function mintLiveKitToken(args: {
