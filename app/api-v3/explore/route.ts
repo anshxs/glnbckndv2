@@ -141,7 +141,12 @@ export async function GET(request: NextRequest) {
       .map((p) => p.id?.toString())
       .filter((id): id is string => Boolean(id));
 
-    const [authorsRes, likesRes] = await Promise.all([
+    const pollIds = rawPosts
+      .filter((p) => p.poll_data && typeof p.poll_data === 'object')
+      .map((p) => String(p.id ?? ''))
+      .filter(Boolean);
+
+    const [authorsRes, likesRes, pollVotesRes] = await Promise.all([
       authorIds.length > 0
         ? supabaseAdmin
             .from('sensitive_userdata')
@@ -157,6 +162,19 @@ export async function GET(request: NextRequest) {
             .eq('user_id', userId)
             .in('message_id', postIds)
         : Promise.resolve({ data: [] as Array<{ message_id: string | null }> }),
+      pollIds.length > 0
+        ? supabaseAdmin
+            .from('community_poll_votes')
+            .select('message_id, user_id, option_ids')
+            .in('message_id', pollIds)
+        : Promise.resolve({
+            data: [] as Array<{
+              message_id: string | null;
+              user_id: string | null;
+              option_ids: unknown;
+            }>,
+            error: null,
+          }),
     ]);
 
     const authorsById = new Map<string, Record<string, unknown>>();
@@ -165,12 +183,66 @@ export async function GET(request: NextRequest) {
       if (row.id) authorsById.set(String(row.id), row);
     }
 
-    const posts = rawPosts.map((post) => ({
-      ...post,
-      author: post.user_id
-        ? (authorsById.get(String(post.user_id)) ?? null)
-        : null,
-    }));
+    const votesByMsg = new Map<
+      string,
+      Array<{ user_id: string; option_ids: string[] }>
+    >();
+    if (!pollVotesRes.error) {
+      for (const v of pollVotesRes.data ?? []) {
+        const mid = v.message_id ? String(v.message_id) : '';
+        if (!mid) continue;
+        const list = votesByMsg.get(mid) ?? [];
+        list.push({
+          user_id: String(v.user_id ?? ''),
+          option_ids: Array.isArray(v.option_ids)
+            ? v.option_ids.map((x) => String(x))
+            : [],
+        });
+        votesByMsg.set(mid, list);
+      }
+    }
+
+    const posts = rawPosts.map((post) => {
+      const base: Record<string, unknown> = {
+        ...post,
+        author: post.user_id
+          ? (authorsById.get(String(post.user_id)) ?? null)
+          : null,
+      };
+      if (!post.poll_data || typeof post.poll_data !== 'object') {
+        return base;
+      }
+      const poll = post.poll_data as {
+        options?: Array<{ id?: unknown }>;
+        results_public?: boolean;
+      };
+      const mid = String(post.id ?? '');
+      const canSeeResults =
+        poll.results_public !== false ||
+        String(post.user_id ?? '') === userId;
+      const list = votesByMsg.get(mid) ?? [];
+      const myVote = list.find((v) => v.user_id === userId);
+      const countsByOption: Record<string, number> = {};
+      if (canSeeResults && Array.isArray(poll.options)) {
+        for (const opt of poll.options) {
+          if (opt.id != null) countsByOption[String(opt.id)] = 0;
+        }
+        for (const v of list) {
+          for (const oid of v.option_ids) {
+            if (oid in countsByOption) countsByOption[oid] += 1;
+          }
+        }
+      }
+      return {
+        ...base,
+        poll_summary: {
+          myVoteOptionIds: myVote?.option_ids ?? [],
+          totalVotes: list.length,
+          countsByOption: canSeeResults ? countsByOption : {},
+          canSeeResults,
+        },
+      };
+    });
 
     const likedPostIds = (likesRes.data ?? [])
       .map((l) => (l.message_id ? String(l.message_id) : null))
