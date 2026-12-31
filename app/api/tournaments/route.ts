@@ -188,15 +188,22 @@ export async function GET(req: NextRequest) {
       return query.range(offset, offset + limit - 1);
     };
 
+    type TournamentRow = Record<string, any> & {
+      id: string;
+      results_submitted?: boolean;
+      result_verified?: boolean;
+      payout_status?: string | null;
+    };
+
     let { data: tournaments, count, error } = (await runListQuery(true)) as {
-      data: Array<Record<string, any>> | null;
+      data: TournamentRow[] | null;
       count: number | null;
       error: { code?: string; message?: string } | null;
     };
     if (error && error.code === '42703') {
       // Graceful fallback if sort_order migration hasn't been executed yet
       const fallback = (await runListQuery(false)) as {
-        data: Array<Record<string, any>> | null;
+        data: TournamentRow[] | null;
         count: number | null;
         error: { code?: string; message?: string } | null;
       };
