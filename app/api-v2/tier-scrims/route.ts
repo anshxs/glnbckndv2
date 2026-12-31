@@ -11,7 +11,6 @@ import {
   getUserPlayedGameIds,
   getUserTeamIds,
   isTierEligible,
-  isTierScrimAdmin,
   tierLabel,
 } from '@/lib/tier-scrims';
 
@@ -116,12 +115,9 @@ export async function GET(request: NextRequest) {
       if (!scrim) {
         return NextResponse.json({ error: 'Scrim not found' }, { status: 404 });
       }
-      const [regInfo, admin] = await Promise.all([
-        isUserRegisteredForScrim(scrimId, userId),
-        isTierScrimAdmin(userId),
-      ]);
+      const regInfo = await isUserRegisteredForScrim(scrimId, userId);
       const isHost = scrim.host_user_id === userId;
-      if (!regInfo.registered && !isHost && !admin) {
+      if (!regInfo.registered && !isHost) {
         return NextResponse.json(
           { error: 'Only registered participants or the assigned host can access this scrim chat.' },
           { status: 403 },
@@ -235,7 +231,7 @@ export async function GET(request: NextRequest) {
         return NextResponse.json({ error: 'scrimId is required' }, { status: 400 });
       }
 
-      const [scrimRes, regsRes, resultsRes, standingsRes, admin, myTeamIds] =
+      const [scrimRes, regsRes, resultsRes, standingsRes, myTeamIds] =
         await Promise.all([
           supabaseAdmin
             .from('tier_scrims')
@@ -259,7 +255,6 @@ export async function GET(request: NextRequest) {
             .select('*')
             .eq('scrim_id', scrimId)
             .order('overall_rank', { ascending: true }),
-          isTierScrimAdmin(userId),
           getUserTeamIds(userId),
         ]);
 
@@ -272,7 +267,7 @@ export async function GET(request: NextRequest) {
       const regs = (regsRes.data ?? []) as Array<Record<string, unknown>>;
       const myTeamSet = new Set(myTeamIds);
       const myReg = regs.find((r) => myTeamSet.has(String(r.team_id))) ?? null;
-      const canSeePrivate = Boolean(myReg) || isHost || admin;
+      const canSeePrivate = Boolean(myReg) || isHost;
 
       // Host profile
       let host: Record<string, unknown> | null = null;
@@ -285,7 +280,7 @@ export async function GET(request: NextRequest) {
         host = (h as Record<string, unknown>) ?? null;
       }
 
-      // Reports: host/admin see all, registered users see their own submitted reports
+      // Reports: assigned host sees all, registered users see their own submitted reports
       let reports: Array<Record<string, unknown>> = [];
       if (canSeePrivate) {
         let repQuery = supabaseAdmin
@@ -293,7 +288,7 @@ export async function GET(request: NextRequest) {
           .select('*')
           .eq('scrim_id', scrimId)
           .order('created_at', { ascending: false });
-        if (!isHost && !admin) {
+        if (!isHost) {
           repQuery = repQuery.eq('reported_by', userId);
         }
         const { data: repRows } = await repQuery;
@@ -321,7 +316,7 @@ export async function GET(request: NextRequest) {
         target_tier_name: tierLabel(Number(scrim.target_tier ?? 10)),
         registered_count: regs.length,
         is_host: isHost,
-        is_admin: admin,
+        is_admin: false,
         can_access_chat: canSeePrivate,
         host,
       };
@@ -399,10 +394,9 @@ export async function GET(request: NextRequest) {
     }
 
     // ── Default: mode=list (strictly game-filtered to user's played games) ──
-    const [playedGameIds, myTeamIds, admin, hostedRes] = await Promise.all([
+    const [playedGameIds, myTeamIds, hostedRes] = await Promise.all([
       getUserPlayedGameIds(userId),
       getUserTeamIds(userId),
-      isTierScrimAdmin(userId),
       supabaseAdmin
         .from('tier_scrims')
         .select('id')
@@ -585,7 +579,7 @@ export async function GET(request: NextRequest) {
         my_teams: myTeams,
         played_games: playedGamesRes.data ?? [],
         is_any_host: isAnyHost,
-        is_admin: admin,
+        is_admin: false,
         has_more: hasMoreScrims,
         next_offset: listOffset + basePageCount,
       },
@@ -943,12 +937,9 @@ export async function POST(request: NextRequest) {
       if (!scrim) {
         return NextResponse.json({ error: 'Scrim not found' }, { status: 404 });
       }
-      const [regInfo, admin] = await Promise.all([
-        isUserRegisteredForScrim(scrimId, userId),
-        isTierScrimAdmin(userId),
-      ]);
+      const regInfo = await isUserRegisteredForScrim(scrimId, userId);
       const isHost = scrim.host_user_id === userId;
-      if (!regInfo.registered && !isHost && !admin) {
+      if (!regInfo.registered && !isHost) {
         return NextResponse.json(
           { error: 'Not authorized to send messages in this scrim chat.' },
           { status: 403 },
@@ -958,7 +949,7 @@ export async function POST(request: NextRequest) {
         scrim.finalized_at != null ||
         scrim.status === 'completed' ||
         scrim.status === 'cancelled';
-      if (isFinished && !isHost && !admin) {
+      if (isFinished && !isHost) {
         return NextResponse.json(
           { error: 'Chat is closed after the scrim lobby finishes.' },
           { status: 403 },
@@ -973,10 +964,10 @@ export async function POST(request: NextRequest) {
         'final_standings',
       ]);
       const finalType =
-        hostOnlyTypes.has(messageType) && (isHost || admin)
+        hostOnlyTypes.has(messageType) && isHost
           ? messageType
           : 'text';
-      const senderRole = isHost ? 'host' : admin ? 'admin' : 'participant';
+      const senderRole = isHost ? 'host' : 'participant';
 
       const { data: inserted, error: msgErr } = await supabaseAdmin
         .from('tier_scrim_messages')
@@ -1001,7 +992,7 @@ export async function POST(request: NextRequest) {
 
       // Send FCM push notifications to registered participants for host announcements / room shares
       if (
-        (isHost || admin) &&
+        isHost &&
         (finalType === 'announcement' ||
           finalType === 'room_credentials' ||
           finalType === 'match_result')

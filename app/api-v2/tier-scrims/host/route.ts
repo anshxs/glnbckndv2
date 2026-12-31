@@ -9,22 +9,18 @@ import { sendFcmToUsers } from '@/lib/fcm';
 import { supabaseAdmin } from '@/lib/supabase';
 import {
   computeMatchPoints,
-  isTierScrimAdmin,
   tierLabel,
 } from '@/lib/tier-scrims';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-async function requireAssignedHostOrAdmin(scrimId: string, userId: string) {
-  const [{ data: scrim }, admin] = await Promise.all([
-    supabaseAdmin
-      .from('tier_scrims')
-      .select('*')
-      .eq('id', scrimId)
-      .maybeSingle(),
-    isTierScrimAdmin(userId),
-  ]);
+async function requireAssignedHost(scrimId: string, userId: string) {
+  const { data: scrim } = await supabaseAdmin
+    .from('tier_scrims')
+    .select('*')
+    .eq('id', scrimId)
+    .maybeSingle();
   if (!scrim) {
     return {
       scrim: null,
@@ -32,7 +28,7 @@ async function requireAssignedHostOrAdmin(scrimId: string, userId: string) {
     };
   }
   const isHost = String(scrim.host_user_id ?? '') === userId;
-  if (!isHost && !admin) {
+  if (!isHost) {
     return {
       scrim: null,
       error: NextResponse.json(
@@ -41,7 +37,7 @@ async function requireAssignedHostOrAdmin(scrimId: string, userId: string) {
       ),
     };
   }
-  return { scrim: scrim as Record<string, unknown>, isAdmin: admin, error: null };
+  return { scrim: scrim as Record<string, unknown>, error: null };
 }
 
 async function getRegisteredMemberUserIds(scrimId: string): Promise<string[]> {
@@ -150,7 +146,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'scrimId is required.' }, { status: 400 });
   }
 
-  const check = await requireAssignedHostOrAdmin(scrimId, userId);
+  const check = await requireAssignedHost(scrimId, userId);
   if (check.error || !check.scrim) return check.error!;
   const scrim = check.scrim;
 
