@@ -395,11 +395,13 @@ export async function GET(
     supabaseAdmin
       .from('community_messages')
       .select('id', { count: 'exact', head: true })
-      .eq('user_id', targetUserId),
+      .eq('user_id', targetUserId)
+      .is('organization_id', null),
     supabaseAdmin
       .from('sparks_videos')
       .select('id', { count: 'exact', head: true })
-      .eq('creator_id', targetUserId),
+      .eq('creator_id', targetUserId)
+      .eq('status', 'active'),
     isSelf
       ? Promise.resolve({ data: null })
       : supabaseAdmin
@@ -431,11 +433,8 @@ export async function GET(
   if (userData) {
     userData.followercount = followersCountRes.count ?? 0;
     userData.followingcount = followingCountRes.count ?? 0;
-    const existingPostsCount = Number(userData.posts_count ?? 0);
-    if (existingPostsCount === 0) {
-      userData.posts_count =
-        (postsCountRes.count ?? 0) + (sparksCountRes.count ?? 0);
-    }
+    userData.posts_count =
+      (postsCountRes.count ?? 0) + (sparksCountRes.count ?? 0);
   }
 
   return NextResponse.json({

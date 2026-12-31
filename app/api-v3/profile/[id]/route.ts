@@ -298,7 +298,12 @@ export async function GET(
       });
     }
 
-    const userData = userRes.data as Record<string, unknown>;
+    const userData: Record<string, unknown> = {
+      ...(userRes.data as Record<string, unknown>),
+    };
+    const totalPostsAndSparks =
+      (postsCountRes.count ?? 0) + (sparksCountRes.count ?? 0);
+    userData.posts_count = totalPostsAndSparks;
     const rawSparks = !sparksRes.error ? (sparksRes.data ?? []) : [];
     let sparks: unknown[] = [];
     if (rawSparks.length > 0) {
@@ -396,7 +401,7 @@ export async function GET(
           counts: {
             followers: followersCountRes.count ?? 0,
             following: followingCountRes.count ?? 0,
-            posts: postsCountRes.count ?? 0,
+            posts: totalPostsAndSparks,
             sparks: sparksCountRes.count ?? 0,
           },
           isFollowing: Boolean(followStatusRes.data),
