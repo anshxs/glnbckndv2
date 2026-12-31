@@ -59,7 +59,7 @@ export function loadLiveKitCredentials(): LiveKitCredential[] {
   const splitCsv = (raw: string | undefined): string[] =>
     (raw || '')
       .split(',')
-      .map((s) => s.trim())
+      .map((s) => s.trim().replace(/^["']|["']$/g, ''))
       .filter(Boolean);
 
   const defaultUrl = normalizeWsUrl(process.env.LIVEKIT_URL || '');
@@ -211,15 +211,43 @@ async function probeCredential(
     if (cached !== undefined) return cached;
   }
 
-  // When only 1 credential is configured, skip network probe unless forced.
-  const rs = createRoomService(cred);
   try {
+    // 1. Validate API key/secret & control-plane reachability.
+    const rs = createRoomService(cred);
     await Promise.race([
       rs.listRooms(['__glenn_health_probe__']),
       new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error('probe timeout')), PROBE_TIMEOUT_MS),
       ),
     ]);
+
+    // 2. Validate RTC signaling admission via /rtc/validate.
+    // On LiveKit Cloud, listRooms() still returns 200 OK even when the project
+    // has hit its monthly connection minutes cap — only /rtc/validate returns
+    // HTTP 429 ("connection minutes limit exceeded") without consuming minutes.
+    const probeToken = await mintLiveKitToken({
+      credential: cred,
+      roomName: '__glenn_health_probe__',
+      identity: '__glenn_probe__',
+      name: 'probe',
+      ttlSeconds: 30,
+      metadata: {},
+    });
+    const validateUrl = `${cred.httpUrl}/rtc/validate?access_token=${encodeURIComponent(probeToken)}&auto_subscribe=0&protocol=15`;
+    const validateRes = await fetch(validateUrl, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    });
+
+    // Older self-hosted LiveKit builds may return 404 for /rtc/validate.
+    if (!validateRes.ok && validateRes.status !== 404) {
+      const errBody = await validateRes.text().catch(() => '');
+      const detail = `rtc/validate HTTP ${validateRes.status}${errBody ? `: ${errBody.slice(0, 200)}` : ''}`;
+      markLiveKitCredentialFailure(cred, new Error(detail));
+      return false;
+    }
+
     markLiveKitCredentialHealthy(cred);
     return true;
   } catch (err) {
@@ -300,7 +328,7 @@ export async function resolveLiveKitForRoom(
   const creds = loadLiveKitCredentials();
   if (creds.length === 0) return null;
 
-  // Fast path: only 1 key configured.
+  // Single-key path still pins directly without extra probe latency.
   if (creds.length === 1) {
     await pinCredentialForRoom(roomName, creds[0].id);
     return creds[0];
