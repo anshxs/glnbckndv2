@@ -269,22 +269,30 @@ export async function GET(request: NextRequest) {
         serverCache.set(notifyKey, true, 60_000);
         after(async () => {
           try {
-            const [{ data: roomRow }, { data: memberRows }] = await Promise.all([
-              supabaseAdmin
-                .from('live_rooms')
-                .select('name, avatar_url')
-                .eq('id', roomId)
-                .maybeSingle(),
-              supabaseAdmin
-                .from('live_room_members')
-                .select('user_id')
-                .eq('room_id', roomId)
-                .neq('user_id', userId),
-            ]);
+            const [{ data: roomRow }, { data: memberRows }, activeParticipants] =
+              await Promise.all([
+                supabaseAdmin
+                  .from('live_rooms')
+                  .select('name, avatar_url')
+                  .eq('id', roomId)
+                  .maybeSingle(),
+                supabaseAdmin
+                  .from('live_room_members')
+                  .select('user_id')
+                  .eq('room_id', roomId)
+                  .neq('user_id', userId),
+                listLiveKitParticipants(roomName).catch(() => []),
+              ]);
+
+            const activeParticipantIds = new Set(
+              activeParticipants
+                .map((p) => String(p.identity ?? '').trim())
+                .filter(Boolean),
+            );
 
             const recipientIds = (memberRows ?? [])
               .map((m) => String((m as { user_id?: string }).user_id ?? ''))
-              .filter(Boolean);
+              .filter((id) => id.length > 0 && !activeParticipantIds.has(id));
             if (recipientIds.length === 0) return;
 
             const roomTitle = String(roomRow?.name ?? 'Live Room');
