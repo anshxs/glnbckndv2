@@ -383,6 +383,7 @@ export async function GET(request: NextRequest) {
       .eq('is_public', true)
       .order('is_verified', { ascending: false })
       .order('follower_count', { ascending: false })
+      .order('avatar_url', { ascending: false, nullsFirst: false })
       .range(discoverOffset, discoverOffset + discoverLimit);
     if (q) {
       discoverQuery = discoverQuery.or(`name.ilike.%${q}%,description.ilike.%${q}%`);
@@ -397,7 +398,7 @@ export async function GET(request: NextRequest) {
             .order('last_message_at', { ascending: false, nullsFirst: false })
         : Promise.resolve({ data: [] as Array<Record<string, unknown>> }),
       !q && discoverOffset === 0 && discoverLimit === 20
-        ? serverCache.getOrSet('channels:discover_public_v2', 30_000, async () => {
+        ? serverCache.getOrSet('channels:discover_public_v3', 30_000, async () => {
             const { data } = await discoverQuery;
             return { data: (data ?? []) as Array<Record<string, unknown>> };
           })
@@ -442,8 +443,24 @@ export async function GET(request: NextRequest) {
     const discoverSlice = hasMoreDiscover ? rawDiscover.slice(0, discoverLimit) : rawDiscover;
 
     const followedSet = new Set(followedIds);
+    const hasAvatar = (c: Record<string, unknown>) =>
+      typeof c.avatar_url === 'string' && c.avatar_url.trim().length > 0;
     const discover = discoverSlice
       .filter((c) => !followedSet.has(String(c.id)))
+      .sort((a, b) => {
+        const av = a.is_verified === true ? 1 : 0;
+        const bv = b.is_verified === true ? 1 : 0;
+        if (bv !== av) return bv - av;
+        const af = Number(a.follower_count ?? 0);
+        const bf = Number(b.follower_count ?? 0);
+        if (bf !== af) return bf - af;
+        const aa = hasAvatar(a) ? 1 : 0;
+        const ba = hasAvatar(b) ? 1 : 0;
+        if (ba !== aa) return ba - aa;
+        const at = a.last_message_at ? Date.parse(String(a.last_message_at)) : 0;
+        const bt = b.last_message_at ? Date.parse(String(b.last_message_at)) : 0;
+        return bt - at;
+      })
       .map((c) => formatChannel(c, null, 0));
 
     const totalUnread = following.reduce((acc, c) => acc + c.unread_count, 0);
