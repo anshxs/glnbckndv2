@@ -294,11 +294,63 @@ export async function POST(request: NextRequest) {
       }
 
       const rawRows = Array.isArray(body.results) ? body.results : [];
+      const isDismissed = body.dismissed === true || body.allowEmpty === true;
+      const existingCfg =
+        scrim.scoring_config && typeof scrim.scoring_config === 'object'
+          ? { ...(scrim.scoring_config as Record<string, unknown>) }
+          : {};
+      const existingDismissed = new Set<number>(
+        Array.isArray(existingCfg.dismissed_matches)
+          ? existingCfg.dismissed_matches
+              .map((n) => Number(n))
+              .filter((n) => Number.isFinite(n) && n > 0)
+          : [],
+      );
+
+      // Allow saving an empty/dismissed match without polluting standings rows.
       if (rawRows.length === 0) {
-        return NextResponse.json(
-          { error: 'At least one team result is required.' },
-          { status: 400 },
-        );
+        if (!isDismissed) {
+          return NextResponse.json(
+            { error: 'At least one team result is required (or mark match dismissed).' },
+            { status: 400 },
+          );
+        }
+        await supabaseAdmin
+          .from('tier_scrim_match_results')
+          .delete()
+          .eq('scrim_id', scrimId)
+          .eq('match_number', matchNumber);
+
+        existingDismissed.add(matchNumber);
+        existingCfg.dismissed_matches = Array.from(existingDismissed).sort((a, b) => a - b);
+        const { error: cfgErr } = await supabaseAdmin
+          .from('tier_scrims')
+          .update({
+            scoring_config: existingCfg,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', scrimId);
+        if (cfgErr) {
+          return NextResponse.json(
+            { error: 'Failed to save dismissed match', message: cfgErr.message },
+            { status: 500 },
+          );
+        }
+        if (body.shareToChat === true) {
+          await supabaseAdmin.from('tier_scrim_messages').insert({
+            scrim_id: scrimId,
+            sender_id: userId,
+            sender_role: 'host',
+            message_type: 'announcement',
+            text: `Match ${matchNumber} was dismissed (no points recorded).`,
+            metadata: { match_number: matchNumber, dismissed: true },
+          });
+        }
+        return NextResponse.json({
+          ok: true,
+          dismissed: true,
+          data: [],
+        });
       }
 
       // Only accept teams actually registered for this scrim
@@ -361,6 +413,19 @@ export async function POST(request: NextRequest) {
           { error: 'Failed to save match results', message: upsErr.message },
           { status: 500 },
         );
+      }
+
+      // If this match was previously marked dismissed, clear it now that real results exist.
+      if (existingDismissed.has(matchNumber)) {
+        existingDismissed.delete(matchNumber);
+        existingCfg.dismissed_matches = Array.from(existingDismissed).sort((a, b) => a - b);
+        await supabaseAdmin
+          .from('tier_scrims')
+          .update({
+            scoring_config: existingCfg,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', scrimId);
       }
 
       if (body.shareToChat === true) {
@@ -436,6 +501,18 @@ export async function POST(request: NextRequest) {
       const publishedMatches = new Set(
         (postedRows ?? []).map((r) => Number(r.match_number)),
       );
+      const finalizeCfg =
+        scrim.scoring_config && typeof scrim.scoring_config === 'object'
+          ? (scrim.scoring_config as Record<string, unknown>)
+          : {};
+      if (Array.isArray(finalizeCfg.dismissed_matches)) {
+        for (const dm of finalizeCfg.dismissed_matches) {
+          const n = Number(dm);
+          if (Number.isFinite(n) && n >= 1 && n <= requiredMatches) {
+            publishedMatches.add(n);
+          }
+        }
+      }
       if (publishedMatches.size < requiredMatches) {
         return NextResponse.json(
           {

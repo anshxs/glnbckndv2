@@ -742,17 +742,17 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // Build immutable roster snapshot and enforce exact 4-player team size
+      // Build immutable roster snapshot and allow 4 to 6 players
       const rosterIds = Array.from(
         new Set([
           String(team.leader_id),
           ...members.map((m) => String(m.user_id)),
         ].filter(Boolean)),
       );
-      if (rosterIds.length !== 4) {
+      if (rosterIds.length < 4 || rosterIds.length > 6) {
         return NextResponse.json(
           {
-            error: `Only teams with exactly 4 players can register. "${team.name}" currently has ${rosterIds.length} player${rosterIds.length === 1 ? '' : 's'}.`,
+            error: `Teams must have 4 to 6 players to register. "${team.name}" currently has ${rosterIds.length} player${rosterIds.length === 1 ? '' : 's'}.`,
           },
           { status: 400 },
         );
