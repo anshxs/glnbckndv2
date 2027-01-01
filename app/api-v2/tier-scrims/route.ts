@@ -7,6 +7,8 @@ import {
 import { sendFcmToUsers } from '@/lib/fcm';
 import { supabaseAdmin } from '@/lib/supabase';
 import {
+  TIER_SCRIM_TOP1_GEMS,
+  ensureTop1GemsAwardedForScrim,
   fetchTeamTiersMap,
   getUserPlayedGameIds,
   getUserTeamIds,
@@ -269,6 +271,32 @@ export async function GET(request: NextRequest) {
       const myReg = regs.find((r) => myTeamSet.has(String(r.team_id))) ?? null;
       const canSeePrivate = Boolean(myReg) || isHost;
 
+      // Verify Top 1 50-gem payout on finalized scrims; if missing, award now once.
+      const scrimCfg =
+        scrim.scoring_config && typeof scrim.scoring_config === 'object'
+          ? (scrim.scoring_config as Record<string, unknown>)
+          : {};
+      const isScrimFinalized =
+        scrim.finalized_at != null ||
+        String(scrim.status ?? '').toLowerCase() === 'completed';
+      let top1GemsAwarded = scrimCfg.top1_gems_awarded_complete === true;
+      let top1GemsAwardedAt = scrimCfg.top1_gems_awarded_at
+        ? String(scrimCfg.top1_gems_awarded_at)
+        : null;
+      let top1GemsAwardedCount = Array.isArray(scrimCfg.top1_gems_awarded_user_ids)
+        ? scrimCfg.top1_gems_awarded_user_ids.length
+        : 0;
+      if (isScrimFinalized && !top1GemsAwarded) {
+        const awardResult = await ensureTop1GemsAwardedForScrim(scrimId);
+        if (awardResult.eligibleUserIds.length > 0 || awardResult.complete) {
+          top1GemsAwarded = awardResult.complete;
+          top1GemsAwardedAt = awardResult.awardedAt;
+          top1GemsAwardedCount =
+            awardResult.awardedNowUserIds.length +
+            awardResult.alreadyAwardedUserIds.length;
+        }
+      }
+
       // Host profile
       let host: Record<string, unknown> | null = null;
       if (scrim.host_user_id) {
@@ -318,6 +346,10 @@ export async function GET(request: NextRequest) {
         is_host: isHost,
         is_admin: false,
         can_access_chat: canSeePrivate,
+        top1_reward_gems: TIER_SCRIM_TOP1_GEMS,
+        top1_gems_awarded: top1GemsAwarded,
+        top1_gems_awarded_count: top1GemsAwardedCount,
+        top1_gems_awarded_at: top1GemsAwardedAt,
         host,
       };
 
@@ -557,6 +589,10 @@ export async function GET(request: NextRequest) {
                 ? 'adjacent_window'
                 : 'filling';
 
+      const listCfg =
+        s.scoring_config && typeof s.scoring_config === 'object'
+          ? (s.scoring_config as Record<string, unknown>)
+          : {};
       return {
         ...s,
         room_id: null,
@@ -566,6 +602,8 @@ export async function GET(request: NextRequest) {
         registered_count: regCount,
         is_full: isFull,
         matchmaking_status: matchmakingStatus,
+        top1_reward_gems: TIER_SCRIM_TOP1_GEMS,
+        top1_gems_awarded: listCfg.top1_gems_awarded_complete === true,
         my_registration: myRegByScrim.get(sid) ?? null,
         is_host: s.host_user_id === userId,
         host: s.host_user_id ? (hostMap.get(String(s.host_user_id)) ?? null) : null,

@@ -8,7 +8,9 @@ import {
 import { sendFcmToUsers } from '@/lib/fcm';
 import { supabaseAdmin } from '@/lib/supabase';
 import {
+  TIER_SCRIM_TOP1_GEMS,
   computeMatchPoints,
+  ensureTop1GemsAwardedForScrim,
   tierLabel,
 } from '@/lib/tier-scrims';
 
@@ -548,16 +550,22 @@ export async function POST(request: NextRequest) {
       const standings = resultObj.standings ?? [];
       const promotedTeams = resultObj.promoted_teams ?? [];
 
+      // Award 50 gems to every player on the #1 team (idempotent & safe)
+      const top1GemsAward = await ensureTop1GemsAwardedForScrim(scrimId);
+
       // Post official final standings message to isolated scrim chat
       const topLines = standings
         .slice(0, 5)
         .map((s) => {
+          const rankNum = Number(s.overall_rank);
+          const rewardBadge =
+            rankNum === 1 ? ` · +${TIER_SCRIM_TOP1_GEMS} gems` : '';
           const badge = s.promoted
             ? ` (PROMOTED → Tier ${s.tier_after}!)`
-            : Number(s.overall_rank) <= 2
+            : rankNum <= 2
               ? ` (Streak ${s.streak_after}/2)`
               : '';
-          return `#${s.overall_rank} ${s.team_name} — ${s.total_points} pts${badge}`;
+          return `#${s.overall_rank} ${s.team_name} — ${s.total_points} pts${rewardBadge}${badge}`;
         })
         .join('\n');
 
@@ -566,9 +574,11 @@ export async function POST(request: NextRequest) {
         sender_id: userId,
         sender_role: 'host',
         message_type: 'final_standings',
-        text: `Final Standings Published\n${topLines}`,
+        text: `Final Standings Published\n${topLines}\n\n#1 Team wins +${TIER_SCRIM_TOP1_GEMS} gems per player!`,
         metadata: {
           promoted_count: promotedTeams.length,
+          top1_reward_gems: TIER_SCRIM_TOP1_GEMS,
+          top1_gems_awarded: top1GemsAward.complete,
         },
       });
 
@@ -623,7 +633,13 @@ export async function POST(request: NextRequest) {
         // Non-fatal
       }
 
-      return NextResponse.json({ ok: true, data: rpcResult });
+      return NextResponse.json({
+        ok: true,
+        data: {
+          ...resultObj,
+          top1_gems_award: top1GemsAward,
+        },
+      });
     }
 
     return NextResponse.json({ error: 'Unknown action.' }, { status: 400 });
