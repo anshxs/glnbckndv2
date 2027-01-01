@@ -104,24 +104,56 @@ export async function GET(request: NextRequest) {
       ),
     );
 
-    if (otherIds.length > 0) {
-      const { data: profiles } = await supabaseAdmin
-        .from('sensitive_userdata')
-        .select(
-          'id, primary_game:games!sensitive_userdata_primary_game_id_fkey(icon_url)',
-        )
-        .in('id', otherIds);
+    const ownLastMessageIds = Array.from(
+      new Set(
+        rows
+          .filter((r) => r.last_message_sender_id?.toString() === userId)
+          .map((r) => r.last_message_id?.toString())
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+
+    if (otherIds.length > 0 || ownLastMessageIds.length > 0) {
+      const [profilesRes, readRowsRes] = await Promise.all([
+        otherIds.length > 0
+          ? supabaseAdmin
+              .from('sensitive_userdata')
+              .select(
+                'id, primary_game:games!sensitive_userdata_primary_game_id_fkey(icon_url)',
+              )
+              .in('id', otherIds)
+          : Promise.resolve({ data: [] as Array<Record<string, unknown>> }),
+        ownLastMessageIds.length > 0
+          ? supabaseAdmin
+              .from('directmsgs')
+              .select('id, read_at')
+              .in('id', ownLastMessageIds)
+          : Promise.resolve({ data: [] as Array<Record<string, unknown>> }),
+      ]);
 
       const icons = new Map<string, string | null>();
-      for (const p of profiles ?? []) {
+      for (const p of profilesRes.data ?? []) {
         const game = (p as { primary_game?: { icon_url?: string } | null })
           .primary_game;
         if (p.id) icons.set(String(p.id), game?.icon_url ?? null);
       }
+
+      const readAtById = new Map<string, string>();
+      for (const rr of readRowsRes.data ?? []) {
+        const id = rr.id?.toString();
+        const readAt = rr.read_at?.toString();
+        if (id && readAt) readAtById.set(id, readAt);
+      }
+
       for (const row of rows) {
         const oid = row.other_user_id?.toString();
         if (oid) {
           row.other_user_primary_game_icon_url = icons.get(oid) ?? null;
+        }
+        const lid = row.last_message_id?.toString();
+        if (lid && readAtById.has(lid)) {
+          row.last_message_read_at = readAtById.get(lid)!;
+          row.last_message_is_read = true;
         }
       }
     }
