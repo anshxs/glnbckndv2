@@ -77,11 +77,28 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ ok: true, data: data ?? [] });
   }
 
-  const { data, error } = await supabaseAdmin
+  let { data, error } = await supabaseAdmin
     .from('user_map_strategies')
-    .select('id, map_id, map_name, place_id, asset_path, title, updated_at')
+    .select(
+      'id, map_id, map_name, place_id, asset_path, title, game_id, game_slug, game_name, updated_at',
+    )
     .eq('user_id', auth.user.id)
     .order('updated_at', { ascending: false });
+
+  if (error?.code === '42703') {
+    const fallback = await supabaseAdmin
+      .from('user_map_strategies')
+      .select('id, map_id, map_name, place_id, asset_path, title, updated_at')
+      .eq('user_id', auth.user.id)
+      .order('updated_at', { ascending: false });
+    data = (fallback.data ?? []).map((row) => ({
+      ...row,
+      game_id: null,
+      game_slug: null,
+      game_name: null,
+    }));
+    error = fallback.error;
+  }
 
   if (error) {
     return NextResponse.json(
