@@ -87,6 +87,89 @@ export async function recordImpressions(userId: string, videoIds: string[]) {
 }
 
 /**
+ * Fetches public, active, approved Sparks (including already-seen older ones)
+ * while still excluding videos the user explicitly reported.
+ * Paginates across the full catalog and wraps around when offset exceeds total count.
+ */
+async function fetchBackfillVideos({
+  category,
+  excludeIds,
+  reportedIds,
+  limit,
+  offset,
+}: {
+  category?: string | null;
+  excludeIds: Set<string>;
+  reportedIds: Set<string>;
+  limit: number;
+  offset: number;
+}): Promise<any[]> {
+  if (limit <= 0) return [];
+
+  const skipIds = new Set<string>([...excludeIds, ...reportedIds]);
+
+  const buildBase = () => {
+    let q = supabaseAdmin
+      .from('sparks_videos')
+      .select('*, metrics:sparks_video_metrics(*)')
+      .eq('status', 'active')
+      .eq('moderation_status', 'approved')
+      .eq('visibility', 'public');
+    if (category) {
+      q = q.ilike('category', category.trim());
+    }
+    return q;
+  };
+
+  const countQuery = (() => {
+    let q = supabaseAdmin
+      .from('sparks_videos')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', 'active')
+      .eq('moderation_status', 'approved')
+      .eq('visibility', 'public');
+    if (category) {
+      q = q.ilike('category', category.trim());
+    }
+    return q;
+  })();
+
+  const { count } = await countQuery;
+  const totalCount = typeof count === 'number' && count > 0 ? count : 0;
+  if (totalCount === 0) return [];
+
+  const safeOffset = offset >= 0 ? offset % totalCount : 0;
+  const fetchWindow = Math.min(totalCount, limit + Math.min(skipIds.size, 30));
+
+  const picked: any[] = [];
+  const pickedIds = new Set<string>();
+
+  const collectFromRange = async (from: number, len: number) => {
+    if (len <= 0 || picked.length >= limit) return;
+    const { data, error } = await buildBase()
+      .order('created_at', { ascending: false })
+      .range(from, from + len - 1);
+    if (error || !data) return;
+    for (const v of data) {
+      const vid = String(v.id);
+      if (skipIds.has(vid) || pickedIds.has(vid)) continue;
+      pickedIds.add(vid);
+      picked.push(v);
+      if (picked.length >= limit) break;
+    }
+  };
+
+  await collectFromRange(safeOffset, fetchWindow);
+
+  // Wrap back to the beginning if we hit the end of the catalog before filling `limit`
+  if (picked.length < limit && safeOffset > 0) {
+    await collectFromRange(0, Math.min(safeOffset, fetchWindow));
+  }
+
+  return picked;
+}
+
+/**
  * Builds and ranks personalized Sparks feed for an authenticated user.
  */
 export async function fetchPersonalizedFeed({
@@ -101,7 +184,24 @@ export async function fetchPersonalizedFeed({
   page?: number;
 }): Promise<SparkVideoRecord[]> {
   const actualLimit = Math.min(Math.max(limit, 1), 30);
-  const offset = page * actualLimit;
+  const safePage = Math.max(0, Number.isFinite(page) ? Math.trunc(page) : 0);
+  const offset = safePage * actualLimit;
+
+  // Fetch user's reported videos once so backfill never resurfaces reported content
+  const reportedIds = new Set<string>();
+  if (userId) {
+    try {
+      const { data: repRows } = await supabaseAdmin
+        .from('sparks_video_reports')
+        .select('video_id')
+        .eq('user_id', userId);
+      repRows?.forEach((r) => {
+        if (r.video_id) reportedIds.add(String(r.video_id));
+      });
+    } catch {
+      // Non-fatal
+    }
+  }
 
   // Try calling the PostgreSQL stored procedure get_personalized_sparks_feed if available
   if (userId) {
@@ -117,14 +217,28 @@ export async function fetchPersonalizedFeed({
       );
 
       if (!rpcError && Array.isArray(rpcData) && rpcData.length > 0) {
-        // Enrich RPC data with creator details and tags
-        const enriched = await enrichVideoRecords(rpcData, userId);
-        // Record impressions asynchronously
+        const rpcEnriched = await enrichVideoRecords(rpcData, userId);
+        // Record impressions asynchronously for fresh RPC recommendations
         recordImpressions(
           userId,
-          enriched.map((v) => v.id)
+          rpcEnriched.map((v) => v.id)
         );
-        return enforceFeedDiversity(enriched);
+
+        if (rpcEnriched.length >= actualLimit) {
+          return enforceFeedDiversity(rpcEnriched);
+        }
+
+        // Top up remaining slots with older/already-seen Sparks so feed doesn't end early
+        const needed = actualLimit - rpcEnriched.length;
+        const backfillRaw = await fetchBackfillVideos({
+          category,
+          excludeIds: new Set(rpcEnriched.map((v) => v.id)),
+          reportedIds,
+          limit: needed,
+          offset: 0,
+        });
+        const backfillEnriched = await enrichVideoRecords(backfillRaw, userId);
+        return enforceFeedDiversity([...rpcEnriched, ...backfillEnriched]);
       }
     } catch (rpcErr) {
       console.warn('[Feed RPC fallback] Stored procedure unavailable or error, falling back to app query:', rpcErr);
@@ -140,7 +254,7 @@ export async function fetchPersonalizedFeed({
   if (userId) {
     const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
 
-    const [impressionsRes, viewsRes, reportsRes, interestsRes, userProfileRes] = await Promise.all([
+    const [impressionsRes, viewsRes, interestsRes, userProfileRes] = await Promise.all([
       supabaseAdmin
         .from('sparks_video_impressions')
         .select('video_id')
@@ -151,15 +265,13 @@ export async function fetchPersonalizedFeed({
         .select('video_id')
         .eq('user_id', userId)
         .gte('started_at', sevenDaysAgo),
-      supabaseAdmin.from('sparks_video_reports').select('video_id').eq('user_id', userId),
       supabaseAdmin.from('sparks_user_interests').select('interest, weight').eq('user_id', userId),
       supabaseAdmin.from('sensitive_userdata').select('selected_game_ids').eq('id', userId).maybeSingle(),
     ]);
 
-    const seenSet = new Set<string>();
+    const seenSet = new Set<string>(reportedIds);
     impressionsRes.data?.forEach((r) => seenSet.add(r.video_id));
     viewsRes.data?.forEach((r) => seenSet.add(r.video_id));
-    reportsRes.data?.forEach((r) => seenSet.add(r.video_id));
     excludedIds = Array.from(seenSet);
 
     interestsRes.data?.forEach((r) => {
@@ -184,7 +296,7 @@ export async function fetchPersonalizedFeed({
     }
   }
 
-  // 2. Fetch candidates
+  // 2. Fetch unseen candidates first
   let query = supabaseAdmin
     .from('sparks_videos')
     .select(`
@@ -200,32 +312,25 @@ export async function fetchPersonalizedFeed({
   }
 
   if (excludedIds.length > 0) {
-    // Only exclude if we don't accidentally starve the feed
     query = query.not('id', 'in', `(${excludedIds.slice(0, 100).join(',')})`);
   }
 
-  query = query.order('created_at', { ascending: false }).limit(actualLimit * 3);
+  const candidateLimit = Math.max(actualLimit * 6, offset + actualLimit);
+  query = query.order('created_at', { ascending: false }).limit(candidateLimit);
 
   const { data: candidates, error } = await query;
   if (error || !candidates || candidates.length === 0) {
-    // If exclusion caused empty results, fallback to fetching recent public videos with category filter
-    let fallbackQuery = supabaseAdmin
-      .from('sparks_videos')
-      .select('*, metrics:sparks_video_metrics(*)')
-      .eq('status', 'active')
-      .eq('moderation_status', 'approved')
-      .eq('visibility', 'public');
-
-    if (category) {
-      fallbackQuery = fallbackQuery.ilike('category', category.trim());
-    }
-
-    const { data: fallbackVideos } = await fallbackQuery
-      .order('created_at', { ascending: false })
-      .limit(actualLimit);
-
-    if (!fallbackVideos || fallbackVideos.length === 0) return [];
-    return enrichVideoRecords(fallbackVideos, userId);
+    // All recent videos were seen (or query errored): paginate across ALL public Sparks including old seen ones
+    const fallbackVideos = await fetchBackfillVideos({
+      category,
+      excludeIds: new Set(),
+      reportedIds,
+      limit: actualLimit,
+      offset,
+    });
+    if (fallbackVideos.length === 0) return [];
+    const enrichedFallback = await enrichVideoRecords(fallbackVideos, userId);
+    return enforceFeedDiversity(enrichedFallback);
   }
 
   // 3. Score candidates using composite algorithm with Game Priority
@@ -301,15 +406,30 @@ export async function fetchPersonalizedFeed({
 
   const selected = scored.slice(offset, offset + actualLimit);
 
-  // Enrich with creator profile, tags, and like/save status
+  // Enrich unseen items with creator profile, tags, and like/save status
   const enriched = await enrichVideoRecords(selected, userId);
 
-  // Record impressions
-  if (userId) {
+  // Record impressions ONLY for newly served unseen videos
+  if (userId && enriched.length > 0) {
     recordImpressions(
       userId,
       enriched.map((v) => v.id)
     );
+  }
+
+  // Backfill remaining slots with older/already-seen Sparks (paginated & wrapping) so the feed never ends early
+  if (enriched.length < actualLimit) {
+    const needed = actualLimit - enriched.length;
+    const backfillOffset = enriched.length === 0 ? offset : 0;
+    const backfillRaw = await fetchBackfillVideos({
+      category,
+      excludeIds: new Set(enriched.map((v) => v.id)),
+      reportedIds,
+      limit: needed,
+      offset: backfillOffset,
+    });
+    const backfillEnriched = await enrichVideoRecords(backfillRaw, userId);
+    return enforceFeedDiversity([...enriched, ...backfillEnriched]);
   }
 
   return enforceFeedDiversity(enriched);
